@@ -525,12 +525,13 @@ let mx = 0, my = 0, pxs = 0, pys = 0;
 addEventListener('pointermove', (e) => { mx = e.clientX / innerWidth - 0.5; my = e.clientY / innerHeight - 0.5; });
 function updateCamera() {
   pxs += (mx - pxs) * 0.04; pys += (my - pys) * 0.04;
-  const A = az + pxs * 0.12, E = el + pys * 0.05;
+  const A = az + pxs * 0.12 + camFx.az, E = el + pys * 0.05 + camFx.el, Dd = dist + camFx.dist;
+  const tx = target.x + camFx.tx, ty = target.y + camFx.ty;
   camera.position.set(
-    target.x + dist * Math.sin(A) * Math.cos(E),
-    target.y + dist * Math.sin(E),
-    target.z + dist * Math.cos(A) * Math.cos(E));
-  camera.lookAt(target);
+    tx + Dd * Math.sin(A) * Math.cos(E) + camFx.jx,
+    ty + Dd * Math.sin(E) + camFx.jy,
+    target.z + Dd * Math.cos(A) * Math.cos(E));
+  camera.lookAt(tx, ty, target.z);
 }
 let drag = false, lx = 0, ly = 0;
 renderer.domElement.addEventListener('pointerdown', (e) => { drag = true; lx = e.clientX; ly = e.clientY; downPos = [e.clientX, e.clientY]; renderer.domElement.setPointerCapture(e.pointerId); });
@@ -549,7 +550,7 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   for (const h of hits) {
     let o = h.object;
     while (o) {
-      if (o === doorPivot || o === btnGroup) { doorTarget = doorTarget ? 0 : 1; return; }
+      if (o === doorPivot || o === btnGroup) { if (!stageCtx.locked) doorTarget = doorTarget ? 0 : 1; return; }
       for (const k of [powerKnob, timerKnob]) if (o === k || o === k.parent) {
         knobTargets.set(k, knobTargets.get(k) + (k === powerKnob ? 60 : 45));
         if (k === powerKnob && knobTargets.get(k) > 120) knobTargets.set(k, -120 + 0);
@@ -573,10 +574,20 @@ fit();
 
 scene.traverse(o => { const m = o.material; if (m && m.isMeshStandardMaterial) m.envMapIntensity = m.isMeshPhysicalMaterial ? 0.55 : 0.35; });
 
+// ---------- stage hooks (used by stage.js) ----------
+const camFx = { az: 0, el: 0, dist: 0, tx: 0, ty: 0, jx: 0, jy: 0 };
+const tickHooks = [];
+const stageCtx = {
+  THREE, scene, camera, renderer, mw, lamp, glass: win, camFx, tickHooks, locked: false,
+  cavityCx, cavityW, cavityH, cavityCy: cy, floorY, plateTopY: plate.position.y + 0.007, cavityZ, D, fz,
+  setDoor: (v) => { doorTarget = v; },
+  setKnob: (name, deg) => knobTargets.set(name === 'power' ? powerKnob : timerKnob, deg),
+};
+import('./stage.js').then((m) => m.initStage(stageCtx)).catch((e) => console.error('stage failed', e));
+
 // ---------- loop ----------
 const clock = new THREE.Clock();
-function tick() {
-  const dt = Math.min(clock.getDelta(), 0.05);
+function step(dt) {
   doorAngle += (doorTarget - doorAngle) * (1 - Math.exp(-dt * 7));
   doorPivot.rotation.y = -doorAngle * 1.75;
   for (const [k, t] of knobTargets) {
@@ -584,10 +595,15 @@ function tick() {
     knobAngles.set(k, cur);
     k.rotation.z = -THREE.MathUtils.degToRad(cur);
   }
+  for (const h of tickHooks) h(dt);
   updateCamera();
+}
+function tick() {
+  step(Math.min(clock.getDelta(), 0.05));
   renderer.render(scene, camera);
   requestAnimationFrame(tick);
 }
+window.__advance = (sec) => { for (let i = 0; i < Math.round(sec * 60); i++) step(1 / 60); };   // debug: simulate time without waiting
 tick();
 </script>
 </body>
