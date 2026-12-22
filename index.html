@@ -583,7 +583,7 @@ const stageCtx = {
   setDoor: (v) => { doorTarget = v; },
   setKnob: (name, deg) => knobTargets.set(name === 'power' ? powerKnob : timerKnob, deg),
 };
-import('./stage.js').then((m) => m.initStage(stageCtx)).catch((e) => console.error('stage failed', e));
+import('./stage.js').then((m) => { m.initStage(stageCtx); import('./client.js').catch((e) => console.warn('ai client unavailable', e)); }).catch((e) => console.error('stage failed', e));
 
 // ---------- loop ----------
 const clock = new THREE.Clock();

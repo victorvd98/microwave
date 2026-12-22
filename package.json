@@ -1,0 +1,17 @@
+{
+  "name": "microwave-stream",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server/server.js",
+    "mock": "MOCK_AI=1 node server/server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
+    "playwright-core": "^1.66.1",
+    "ws": "^8.23.4"
+  }
+}

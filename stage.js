@@ -155,7 +155,7 @@ class Stage {
     if (clean) { document.getElementById('hint')?.remove(); return; }
     const ctl = document.createElement('div'); ctl.id = 'stageCtl';
     const input = document.createElement('input'); input.placeholder = 'Put something in the microwave…';
-    const go = () => { const v = input.value.trim(); if (v) { this.enqueue(v, 'you'); input.value = ''; } };
+    const go = () => { const v = input.value.trim(); if (v) { this.submit(v, 'you'); input.value = ''; } };
     input.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') go(); });
     ctl.appendChild(input);
     for (const n of Object.keys(builders)) { const b = document.createElement('button'); b.textContent = n; b.onclick = () => this.enqueue(n, 'you'); ctl.appendChild(b); }
@@ -164,11 +164,18 @@ class Stage {
     document.body.appendChild(ctl);
     document.getElementById('hint')?.remove();
   }
+  // Viewer text goes to the AI server when one is connected (see client.js), else to the built-in test items.
+  submit(text, by) { if (this.remote) this.remote(text, by); else this.enqueue(text, by); }
+  /** short message under the HUD (status / rejections) that fades after `sec` */
+  setNote(text, sec = 0) {
+    this.note = text; this.refreshHud(); clearTimeout(this._noteT);
+    if (sec) this._noteT = setTimeout(() => { this.note = ''; this.refreshHud(); }, sec * 1000);
+  }
   refreshHud() {
     const j = this.current;
     this.hud.innerHTML = j
-      ? `<div class="lbl">${this.status || 'Now cooking'}</div><div class="nm">${esc(j.name)}</div><div class="by">requested by ${esc(j.by)}</div>${this.queue.length ? `<div class="q">Up next: ${this.queue.slice(0, 3).map((q) => esc(q.name)).join(', ')}${this.queue.length > 3 ? ` +${this.queue.length - 3}` : ''}</div>` : ''}`
-      : `<div class="lbl">Microwave</div><div class="nm">Waiting for an item</div>${this.queue.length ? `<div class="q">${this.queue.length} in queue</div>` : ''}`;
+      ? `<div class="lbl">${this.status || 'Now cooking'}</div><div class="nm">${esc(j.name)}</div><div class="by">requested by ${esc(j.by)}</div>${this.note ? `<div class="q">${esc(this.note)}</div>` : ''}${this.queue.length ? `<div class="q">Up next: ${this.queue.slice(0, 3).map((q) => esc(q.name)).join(', ')}${this.queue.length > 3 ? ` +${this.queue.length - 3}` : ''}</div>` : ''}`
+      : `<div class="lbl">Microwave</div><div class="nm">Waiting for an item</div>${this.queue.length ? `<div class="q">${this.queue.length} in queue</div>` : ''}${this.note ? `<div class="q">${esc(this.note)}</div>` : ''}`;
   }
 }
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
