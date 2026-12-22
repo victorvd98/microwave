@@ -1,0 +1,594 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Microwave</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #d9d4cc; overflow: hidden; font-family: system-ui, sans-serif; }
+  canvas { display: block; }
+  #fx { position: fixed; inset: 0; pointer-events: none;
+    background: radial-gradient(ellipse at 50% 45%, rgba(0,0,0,0) 25%, rgba(60,38,20,0.42) 100%); }
+  #grain { position: fixed; inset: 0; pointer-events: none; opacity: 0.05; mix-blend-mode: multiply;
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='220' height='220'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1.2 -0.1'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>"); }
+  #hint { position: fixed; bottom: 14px; left: 0; right: 0; text-align: center; color: #6b655c; font-size: 13px; pointer-events: none; }
+</style>
+</head>
+<body>
+<div id="fx"></div><div id="grain"></div>
+<div id="hint">Drag to orbit · click the door to open/close · click the knobs to turn them</div>
+<script type="importmap">{ "imports": { "three": "./three.module.js" } }</script>
+<script type="module">
+import * as THREE from './three.module.js';
+import { RoundedBoxGeometry } from './RoundedBoxGeometry.js';
+import { RoomEnvironment } from './RoomEnvironment.js';
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.8;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xdcc9a6);
+const camera = new THREE.PerspectiveCamera(30, innerWidth / innerHeight, 0.1, 100);
+
+// ---------- lights ----------
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.add(new THREE.HemisphereLight(0xffe6c8, 0xb89a78, 0.62));
+const sun = new THREE.DirectionalLight(0xffcf9a, 3.2);   // low warm window light, from upper left
+sun.position.set(-4.5, 3.2, 3.6);
+sun.castShadow = true;
+sun.shadow.mapSize.set(4096, 4096);
+Object.assign(sun.shadow.camera, { left: -5, right: 5, top: 5, bottom: -5, near: 0.5, far: 18 });
+sun.shadow.radius = 11;
+sun.shadow.bias = -0.0003;
+sun.shadow.normalBias = 0.02;
+scene.add(sun);
+const fill = new THREE.DirectionalLight(0xffd9b0, 0.22);  // cool bounce from the right
+fill.position.set(4, 1.5, 3);
+scene.add(fill);
+
+// An invisible leafy branch between the light and the wall: it only casts dappled shadows.
+{
+  const ghost = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
+  const branch = new THREE.Group();
+  const leaf = new THREE.SphereGeometry(1, 12, 8);
+  const rnd = (() => { let t = 7; return () => (t = (t * 16807) % 2147483647) / 2147483647; })();
+  const stemPts = [];
+  for (let i = 0; i < 9; i++) {
+    const stem = new THREE.Group();
+    const len = 1.6 + rnd() * 1.2;
+    stem.rotation.set(0, 0, 0);
+    const n = 16;
+    for (let k = 0; k < n; k++) {
+      const m = new THREE.Mesh(leaf, ghost);
+      const t = k / (n - 1);
+      m.scale.set(0.085 + rnd() * 0.035, 0.02, 0.05 + rnd() * 0.025);
+      m.position.set(t * len, Math.sin(t * 2.2) * 0.25 + (k % 2 ? 0.12 : -0.12), (k % 2 ? 1 : -1) * 0.05);
+      m.rotation.set(rnd() * 0.6, rnd() * 3, (k % 2 ? 1 : -1) * 0.9);
+      m.castShadow = true; stem.add(m);
+    }
+    const st = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, len, 5), ghost);
+    st.rotation.z = Math.PI / 2; st.position.x = len / 2; st.castShadow = true; stem.add(st);
+    stem.rotation.z = -0.55 + i * 0.2; stem.rotation.y = (rnd() - 0.5) * 0.8;
+    branch.add(stem);
+  }
+  branch.position.set(-5.2, 2.7, 1.6);
+  branch.rotation.set(0.2, 0.3, 0.1);
+  scene.add(branch);
+}
+
+// ---------- materials ----------
+const white = new THREE.MeshPhysicalMaterial({ color: 0xfbfbfa, roughness: 0.5, clearcoat: 0.45, clearcoatRoughness: 0.3 });
+const whiteKnob = new THREE.MeshPhysicalMaterial({ color: 0xf8f7f4, roughness: 0.42, clearcoat: 0.6, clearcoatRoughness: 0.22 });
+const dark = new THREE.MeshStandardMaterial({ color: 0x1c1c1c, roughness: 0.7 });
+const printMat = new THREE.MeshBasicMaterial({ color: 0x8a8a86 });
+const interior = new THREE.MeshStandardMaterial({ color: 0xe9e8e4, roughness: 0.6, side: THREE.DoubleSide });
+
+// ---------- environment: wall, counter, cabinet ----------
+function plasterTexture() {
+  const c = document.createElement('canvas'); c.width = c.height = 512;
+  const g = c.getContext('2d');
+  g.fillStyle = '#808080'; g.fillRect(0, 0, 512, 512);
+  for (let i = 0; i < 9000; i++) {
+    const v = 110 + Math.random() * 60;
+    g.fillStyle = `rgba(${v},${v},${v},0.18)`;
+    g.beginPath(); g.arc(Math.random() * 512, Math.random() * 512, 1 + Math.random() * 14, 0, 7); g.fill();
+  }
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(4, 3); return t;
+}
+const plaster = plasterTexture();
+const wall = new THREE.Mesh(new THREE.PlaneGeometry(16, 9), new THREE.MeshStandardMaterial({ color: 0xf8eddb, roughness: 0.95, bumpMap: plaster, bumpScale: 1.2 }));
+wall.position.set(0, 2.4, -1.0);
+wall.receiveShadow = true;
+{ // broad soft pool of light on the wall, brighter upper-centre/right, falling off to the edges
+  const c = document.createElement('canvas'); c.width = c.height = 512;
+  const g = c.getContext('2d');
+  const gr = g.createRadialGradient(300, 170, 20, 256, 256, 330);
+  gr.addColorStop(0, 'rgba(255,205,140,0.2)'); gr.addColorStop(1, 'rgba(255,248,236,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 512, 512);
+  const glow = new THREE.Mesh(new THREE.PlaneGeometry(14, 8), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
+  glow.position.set(1, 2.4, -0.99); scene.add(glow);
+}
+scene.add(wall);
+
+function marbleTexture() {
+  const c = document.createElement('canvas'); c.width = c.height = 2048;
+  const g = c.getContext('2d');
+  g.scale(2, 2);
+  g.fillStyle = '#f8f6f2'; g.fillRect(0, 0, 1024, 1024);
+  g.lineCap = 'round';
+  // flowing veins: long smooth curves whose heading drifts gradually, softened with a blur
+  const vein = (n, wMin, wMax, aMin, aMax, blur, len) => {
+    g.save(); g.filter = `blur(${blur}px)`;
+    for (let i = 0; i < n; i++) {
+      const v = 105 + Math.random() * 35;
+      g.strokeStyle = `rgba(${v},${v - 3},${v - 8},${aMin + Math.random() * (aMax - aMin)})`;
+      g.lineWidth = wMin + Math.random() * (wMax - wMin);
+      let x = Math.random() * 1024, y = Math.random() * 1024;
+      let dir = 0.5 + (Math.random() - 0.5) * 0.7, bend = 0;
+      const pts = [[x, y]];
+      for (let k = 0; k < len; k++) {
+        bend += (Math.random() - 0.5) * 0.07; bend *= 0.85;   // slowly wandering curvature
+        dir += bend;
+        x += 22 * Math.cos(dir); y += 22 * Math.sin(dir);
+        pts.push([x, y]);
+      }
+      g.beginPath(); g.moveTo(pts[0][0], pts[0][1]);
+      for (let k = 1; k < pts.length - 1; k++) {
+        const mx = (pts[k][0] + pts[k + 1][0]) / 2, my = (pts[k][1] + pts[k + 1][1]) / 2;
+        g.quadraticCurveTo(pts[k][0], pts[k][1], mx, my);
+      }
+      g.stroke();
+    }
+    g.restore();
+  };
+  vein(8, 14, 30, 0.05, 0.1, 14, 50);     // broad cloudy bands
+  vein(8, 2.4, 4.6, 0.3, 0.5, 2.2, 55);  // main veins, softened
+  vein(30, 0.7, 1.5, 0.22, 0.42, 0.8, 45); // fine trailing hairlines
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(5, 1);
+  t.anisotropy = 8;
+  return t;
+}
+const marbleTex = marbleTexture();
+const counter = new THREE.Mesh(
+  new RoundedBoxGeometry(12, 0.14, 2.4, 3, 0.03),
+  new THREE.MeshPhysicalMaterial({ map: marbleTex, emissive: 0xffffff, emissiveMap: marbleTex, emissiveIntensity: 0.3, roughness: 0.35, clearcoat: 1, clearcoatRoughness: 0.06 })
+);
+counter.position.set(0, -0.07, 0.2);
+counter.receiveShadow = true;
+scene.add(counter);
+
+const cabinetMat = new THREE.MeshStandardMaterial({ color: 0xf1e4c9, roughness: 0.8 });
+const cabinet = new THREE.Mesh(new THREE.BoxGeometry(12, 3, 2.3), cabinetMat);
+cabinet.position.set(0, -1.64, 0.15);
+cabinet.receiveShadow = true;
+scene.add(cabinet);
+for (const x of [-3, 3]) {   // shaker-style door panels
+  const frame = new THREE.Mesh(new THREE.BoxGeometry(5.4, 2.4, 0.04), new THREE.MeshStandardMaterial({ color: 0xe6d6b4, roughness: 0.8 }));
+  frame.position.set(x, -1.7, 1.31); scene.add(frame);
+  const inner = new THREE.Mesh(new THREE.BoxGeometry(4.7, 1.7, 0.05), cabinetMat);
+  inner.position.set(x, -1.7, 1.325); scene.add(inner);
+}
+
+// ---------- helpers ----------
+function textTexture(text, size = 64, color = '#8a8a86', font = 'sans-serif', spacing = 6) {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 128;
+  const g = c.getContext('2d');
+  g.fillStyle = color; g.font = `${size}px ${font}`; g.textAlign = 'center'; g.textBaseline = 'middle';
+  if ('letterSpacing' in g) g.letterSpacing = spacing + 'px';
+  g.fillText(text, 256, 64);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t;
+}
+function rrect(shapeOrPath, x, y, w, h, r) {
+  const p = shapeOrPath;
+  p.moveTo(x + r, y); p.lineTo(x + w - r, y); p.quadraticCurveTo(x + w, y, x + w, y + r);
+  p.lineTo(x + w, y + h - r); p.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  p.lineTo(x + r, y + h); p.quadraticCurveTo(x, y + h, x, y + h - r);
+  p.lineTo(x, y + r); p.quadraticCurveTo(x, y, x + r, y);
+  return p;
+}
+
+// ---------- microwave ----------
+const mw = new THREE.Group();
+scene.add(mw);
+
+const W = 2.0, H = 1.15, D = 1.3;
+const panelW = 0.55;
+const doorW = W - panelW;
+const fz = D / 2;
+const baseY = 0.04;
+const cy = baseY + H / 2;
+const cavityW = doorW - 0.22, cavityH = H - 0.26;
+const cavityCx = -W / 2 + 0.11 + cavityW / 2;
+
+// soft contact shadow on the counter
+{
+  const c = document.createElement('canvas'); c.width = c.height = 256;
+  const g = c.getContext('2d');
+  const gr = g.createRadialGradient(128, 128, 30, 128, 128, 128);
+  gr.addColorStop(0, 'rgba(40,34,28,0.55)'); gr.addColorStop(1, 'rgba(40,34,28,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 256, 256);
+  const sh = new THREE.Mesh(new THREE.PlaneGeometry(2.9, 2.0),
+    new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false }));
+  sh.rotation.x = -Math.PI / 2; sh.position.y = 0.003; mw.add(sh);
+}
+
+// feet (rubber, with a lighter rim)
+for (const [x, z] of [[-0.8, -0.45], [0.8, -0.45], [-0.8, 0.45], [0.8, 0.45]]) {
+  const f = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.055, 0.045, 24), dark);
+  f.position.set(x, 0.0225, z); mw.add(f);
+}
+
+// hollow body: front profile (with the cooking-cavity cut out) extruded front-to-back, bevelled
+const BV = 0.04;
+const bodyShape = rrect(new THREE.Shape(), -W / 2 + BV, -H / 2 + BV, W - 2 * BV, H - 2 * BV, 0.05);
+bodyShape.holes.push(rrect(new THREE.Path(), cavityCx - cavityW / 2 - BV, -cavityH / 2 - BV, cavityW + 2 * BV, cavityH + 2 * BV, 0.03));
+const bodyGeo = new THREE.ExtrudeGeometry(bodyShape, {
+  depth: D - 2 * BV, bevelEnabled: true, bevelSize: BV, bevelThickness: BV, bevelSegments: 5, curveSegments: 12,
+});
+const body = new THREE.Mesh(bodyGeo, white);
+body.position.set(0, cy, -D / 2 + BV);
+body.castShadow = body.receiveShadow = true;
+mw.add(body);
+
+// inside: back wall, floor glass turntable, roller ring, ceiling lamp
+const cavityZ = 0;
+const backWall = new THREE.Mesh(new THREE.PlaneGeometry(cavityW + 0.02, cavityH + 0.02),
+  new THREE.MeshStandardMaterial({ color: 0xd9d8d3, roughness: 0.7 }));
+backWall.position.set(cavityCx, cy, -D / 2 + 0.03);
+mw.add(backWall);
+const floorY = cy - cavityH / 2;
+const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.46, 0.014, 64),
+  new THREE.MeshPhysicalMaterial({ color: 0xdfeff1, roughness: 0.08, transmission: 0, transparent: true, opacity: 0.85 }));
+plate.position.set(cavityCx, floorY + 0.045, cavityZ);
+mw.add(plate);
+const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.03, 32), new THREE.MeshStandardMaterial({ color: 0xbdbdb8, roughness: 0.5 }));
+hub.position.set(cavityCx, floorY + 0.015, cavityZ); mw.add(hub);
+const roller = new THREE.Mesh(new THREE.TorusGeometry(0.2, 0.012, 12, 48), new THREE.MeshStandardMaterial({ color: 0xc4c4c0, roughness: 0.5 }));
+roller.rotation.x = Math.PI / 2; roller.position.set(cavityCx, floorY + 0.012, cavityZ); mw.add(roller);
+const lamp = new THREE.PointLight(0xffd9a0, 1.4, 2.5, 1.6);
+lamp.position.set(cavityCx, cy + cavityH / 2 - 0.1, 0.1);
+mw.add(lamp);
+
+// top groove, like the reference
+const groove = new THREE.Mesh(new RoundedBoxGeometry(W - 0.14, 0.01, 0.05, 2, 0.004),
+  new THREE.MeshStandardMaterial({ color: 0xdadad7, roughness: 0.5 }));
+groove.position.set(0, baseY + H + 0.001, fz - 0.07);
+mw.add(groove);
+
+// side vents
+{
+  const vm = new THREE.MeshBasicMaterial({ color: 0x9c9c98 });
+  for (let i = 0; i < 9; i++) {
+    const v = new THREE.Mesh(new THREE.PlaneGeometry(0.34, 0.012), vm);
+    v.rotation.y = Math.PI / 2;
+    v.position.set(W / 2 + 0.0012, baseY + H - 0.2 - i * 0.03, -0.1);
+    mw.add(v);
+    const v2 = v.clone(); v2.position.x = -W / 2 - 0.0012; v2.rotation.y = -Math.PI / 2; mw.add(v2);
+  }
+}
+
+// ----- door (hinged on the left edge) -----
+const doorPivot = new THREE.Group();
+doorPivot.position.set(-W / 2 + 0.005, cy, fz + 0.004);
+mw.add(doorPivot);
+const doorH = H - 0.04, dW = doorW - 0.01, DB = 0.02, DT = 0.05;
+const winW = doorW - 0.26, winH = doorH - 0.26;
+const doorShape = rrect(new THREE.Shape(), -dW / 2 + DB, -doorH / 2 + DB, dW - 2 * DB, doorH - 2 * DB, 0.04);
+doorShape.holes.push(rrect(new THREE.Path(), -winW / 2 - DB, -winH / 2 - DB, winW + 2 * DB, winH + 2 * DB, 0.02));
+const doorGeo = new THREE.ExtrudeGeometry(doorShape, { depth: DT, bevelEnabled: true, bevelSize: DB, bevelThickness: DB, bevelSegments: 4, curveSegments: 10 });
+const doorMesh = new THREE.Mesh(doorGeo, white);
+doorMesh.position.set(dW / 2, 0, DB);
+doorMesh.castShadow = true;
+doorPivot.add(doorMesh);
+
+// frosted, perforated glass: dots are opaque, the rest is a thin veil so the cavity shows faintly
+function meshTexture() {
+  const c = document.createElement('canvas'); c.width = 1024; c.height = 800;
+  const g = c.getContext('2d');
+  g.fillStyle = 'rgba(246,246,244,0.80)'; g.fillRect(0, 0, 1024, 800);
+  g.fillStyle = 'rgba(150,150,146,0.55)';
+  for (let y = 0, row = 0; y < 800; y += 8, row++) for (let x = (row % 2) * 4; x < 1024; x += 8) {
+    g.beginPath(); g.arc(x, y, 1.9, 0, Math.PI * 2); g.fill();
+  }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t;
+}
+const win = new THREE.Mesh(new THREE.PlaneGeometry(winW + 0.02, winH + 0.02),
+  new THREE.MeshStandardMaterial({ map: meshTexture(), roughness: 0.2, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
+win.position.set(dW / 2, 0, DB + DT / 2);
+doorPivot.add(win);
+
+
+// ----- props on the counter -----
+{
+  // pancake plant (Pilea peperomioides): terracotta pot, thin curved petioles, round peltate leaves
+  const PX = -1.85, PZ = 0.9;
+  const plant = new THREE.Group();
+  plant.position.set(PX, 0, PZ); plant.scale.setScalar(1.5); scene.add(plant);
+
+  // pot
+  const potProf = [[0, 0.0], [0.115, 0.0], [0.135, 0.012], [0.18, 0.2], [0.2, 0.222], [0.205, 0.255], [0.19, 0.262], [0.182, 0.236], [0.17, 0.225], [0.0, 0.225]].map(([x, y]) => new THREE.Vector2(x, y));
+  const potTex = (() => {
+    const c = document.createElement('canvas'); c.width = c.height = 256;
+    const g = c.getContext('2d'); g.fillStyle = '#b9714a'; g.fillRect(0, 0, 256, 256);
+    for (let i = 0; i < 4000; i++) { const v = Math.random(); g.fillStyle = v > 0.5 ? 'rgba(235,170,130,0.10)' : 'rgba(90,40,20,0.10)'; g.fillRect(Math.random() * 256, Math.random() * 256, 2, 2); }
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+  })();
+  const potMat = new THREE.MeshStandardMaterial({ map: potTex, roughness: 0.85, side: THREE.DoubleSide });
+  const pot = new THREE.Mesh(new THREE.LatheGeometry(potProf, 64), potMat);
+  pot.castShadow = pot.receiveShadow = true; plant.add(pot);
+  const soil = new THREE.Mesh(new THREE.CylinderGeometry(0.172, 0.172, 0.012, 40), new THREE.MeshStandardMaterial({ color: 0x2a1d15, roughness: 1, bumpMap: plaster, bumpScale: 4 }));
+  soil.position.y = 0.205; plant.add(soil);
+  const grit = new THREE.MeshStandardMaterial({ color: 0x8a8378, roughness: 1 });
+  for (let i = 0; i < 40; i++) {
+    const a = Math.random() * 7, d = 0.03 + Math.random() * 0.135;
+    const p = new THREE.Mesh(new THREE.IcosahedronGeometry(0.006 + Math.random() * 0.007, 0), grit);
+    p.position.set(Math.cos(a) * d, 0.213, Math.sin(a) * d); p.rotation.set(Math.random() * 3, Math.random() * 3, 0); plant.add(p);
+  }
+  const soilY = 0.21;
+
+  // leaf texture: glossy green, lighter in the middle, radiating veins, slightly darker rim
+  const leafTex = (() => {
+    const c = document.createElement('canvas'); c.width = c.height = 512;
+    const g = c.getContext('2d');
+    const gr = g.createRadialGradient(256, 256, 8, 256, 256, 256);
+    gr.addColorStop(0, '#6f9a45'); gr.addColorStop(0.35, '#4a7d34'); gr.addColorStop(0.85, '#33642a'); gr.addColorStop(1, '#274f22');
+    g.fillStyle = gr; g.fillRect(0, 0, 512, 512);
+    g.lineCap = 'round';
+    for (let i = 0; i < 15; i++) {
+      const a = (i / 15) * Math.PI * 2 + 0.2, len = 195 + Math.random() * 40;
+      g.strokeStyle = 'rgba(150,195,100,0.5)'; g.lineWidth = i % 2 ? 2.2 : 3.4;
+      g.beginPath(); g.moveTo(256, 256);
+      const mx = 256 + Math.cos(a) * len * 0.5 + (Math.random() - 0.5) * 8, my = 256 + Math.sin(a) * len * 0.5 + (Math.random() - 0.5) * 8;
+      g.quadraticCurveTo(mx, my, 256 + Math.cos(a) * len, 256 + Math.sin(a) * len); g.stroke();
+      for (let k = 1; k < 4; k++) {            // side veins
+        const t = k / 4.5, px = 256 + Math.cos(a) * len * t, py = 256 + Math.sin(a) * len * t;
+        for (const sgn of [-1, 1]) {
+          g.strokeStyle = 'rgba(150,195,100,0.28)'; g.lineWidth = 1.2;
+          g.beginPath(); g.moveTo(px, py);
+          g.lineTo(px + Math.cos(a + sgn * 0.8) * 34, py + Math.sin(a + sgn * 0.8) * 34); g.stroke();
+        }
+      }
+    }
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t;
+  })();
+  const leafMat = new THREE.MeshPhysicalMaterial({ map: leafTex, roughness: 0.42, clearcoat: 0.35, clearcoatRoughness: 0.35, side: THREE.DoubleSide, bumpMap: leafTex, bumpScale: 0.35 });
+  const stemMat = new THREE.MeshStandardMaterial({ color: 0x5f7d3f, roughness: 0.6 });
+
+  // cupped, slightly wavy disc
+  function leafGeo(R) {
+    const g = new THREE.CircleGeometry(R, 40, 0, Math.PI * 2);
+    // subdivide: rebuild as rings so we can bend it
+    const seg = 24, rings = 8, pos = [], uv = [], idx = [];
+    pos.push(0, 0, 0); uv.push(0.5, 0.5);
+    for (let r = 1; r <= rings; r++) for (let j = 0; j < seg; j++) {
+      const a = (j / seg) * Math.PI * 2, rr = (r / rings) * R;
+      const z = 0.55 * rr * rr / R + 0.004 * Math.sin(a * 5) * (rr / R);   // cup + faint ripple at the rim
+      pos.push(Math.cos(a) * rr, Math.sin(a) * rr, z);
+      uv.push(0.5 + 0.5 * Math.cos(a) * r / rings, 0.5 + 0.5 * Math.sin(a) * r / rings);
+    }
+    for (let j = 0; j < seg; j++) idx.push(0, 1 + j, 1 + (j + 1) % seg);
+    for (let r = 1; r < rings; r++) for (let j = 0; j < seg; j++) {
+      const a = 1 + (r - 1) * seg + j, b = 1 + (r - 1) * seg + (j + 1) % seg, c = a + seg, d = b + seg;
+      idx.push(a, c, b, b, c, d);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    geo.setIndex(idx); geo.computeVertexNormals(); return geo;
+  }
+
+  // thin tapered curved tube
+  function stemGeo(p0, p1, p2, r0, r1) {
+    const curve = new THREE.QuadraticBezierCurve3(p0, p1, p2);
+    const seg = 20, radial = 6, fr = curve.computeFrenetFrames(seg, false), pos = [], idx = [];
+    for (let i = 0; i <= seg; i++) {
+      const t = i / seg, c = curve.getPoint(t), r = THREE.MathUtils.lerp(r0, r1, t);
+      for (let j = 0; j <= radial; j++) {
+        const a = (j / radial) * Math.PI * 2;
+        const n = fr.normals[i].clone().multiplyScalar(Math.cos(a)).add(fr.binormals[i].clone().multiplyScalar(Math.sin(a)));
+        pos.push(c.x + n.x * r, c.y + n.y * r, c.z + n.z * r);
+      }
+    }
+    for (let i = 0; i < seg; i++) for (let j = 0; j < radial; j++) { const a = i * (radial + 1) + j, b = a + radial + 1; idx.push(a, b, a + 1, b, b + 1, a + 1); }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals(); return g;
+  }
+
+  let seed = 5; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const N = 24;
+  for (let i = 0; i < N; i++) {
+    const f = i / (N - 1);                        // 0 = oldest/outer, 1 = newest/centre
+    const phi = i * 2.399963 + 0.3;               // golden angle spread
+    const lean = THREE.MathUtils.lerp(1.15, 0.12, Math.pow(f, 0.8)) + (rnd() - 0.5) * 0.2;   // outward tilt of stem
+    const L = THREE.MathUtils.lerp(0.26, 0.2, f) + rnd() * 0.12 + f * 0.08;
+    const R = THREE.MathUtils.lerp(0.092, 0.05, f) * (0.9 + rnd() * 0.25);
+    const sx = Math.sin(lean) * L, sy = Math.cos(lean) * L;
+    const p0 = new THREE.Vector3(0.012 + rnd() * 0.012, soilY, 0);
+    const p2 = new THREE.Vector3(p0.x + sx, soilY + sy, 0);
+    const p1 = new THREE.Vector3(p0.x + sx * 0.18, soilY + sy * 0.78, 0);   // rises first, then arcs outward
+    const holder = new THREE.Group();
+    holder.rotation.y = phi; plant.add(holder);
+    const st = new THREE.Mesh(stemGeo(p0, p1, p2, 0.0042, 0.0028), stemMat);
+    st.castShadow = true; holder.add(st);
+    const leaf = new THREE.Mesh(leafGeo(R), leafMat);
+    // leaf normal: mostly up for outer leaves, turning to face outward for upright inner ones
+    const tilt = THREE.MathUtils.lerp(0.25, 1.15, f) + (rnd() - 0.5) * 0.2;
+    const n = new THREE.Vector3(Math.sin(tilt) * 0.9, Math.cos(tilt), (rnd() - 0.5) * 0.3).normalize();
+    leaf.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), n);
+    leaf.rotateZ(rnd() * 6.28);
+    leaf.position.copy(p2).addScaledVector(n, 0.004);
+    leaf.castShadow = leaf.receiveShadow = true; holder.add(leaf);
+  }
+  // a couple of tiny pups at the base
+  for (const [ox, oz, sc] of [[0.1, 0.07, 0.32], [-0.09, 0.1, 0.26]]) {
+    const pup = new THREE.Group(); pup.position.set(ox, 0, oz); plant.add(pup);
+    for (let k = 0; k < 3; k++) {
+      const h = new THREE.Group(); h.rotation.y = k * 2.1 + ox * 9; pup.add(h);
+      const e = new THREE.Vector3(0.05 * sc * 2.2, soilY + 0.13 * sc * 1.6, 0);
+      const stem = new THREE.Mesh(stemGeo(new THREE.Vector3(0, soilY, 0), new THREE.Vector3(0.01, soilY + 0.1 * sc, 0), e, 0.003, 0.002), stemMat);
+      h.add(stem);
+      const lf = new THREE.Mesh(leafGeo(0.05 * (0.8 + sc)), leafMat);
+      const nn = new THREE.Vector3(0.45, 0.9, 0).normalize();
+      lf.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), nn); lf.position.copy(e); lf.castShadow = true; h.add(lf);
+    }
+  }
+  const bp = [[0, 0], [0.16, 0], [0.2, 0.03], [0.26, 0.15], [0.255, 0.155], [0.19, 0.12], [0.0, 0.07]].map(([x, y]) => new THREE.Vector2(x, y));
+  const bowl = new THREE.Mesh(new THREE.LatheGeometry(bp, 48), new THREE.MeshStandardMaterial({ color: 0xf2efe8, roughness: 0.55, side: THREE.DoubleSide }));
+  bowl.position.set(1.55, 0, 0.45); bowl.castShadow = bowl.receiveShadow = true; scene.add(bowl);
+  const nutM = new THREE.MeshStandardMaterial({ color: 0x5b3a22, roughness: 0.6 });
+  for (let i = 0; i < 9; i++) {
+    const n = new THREE.Mesh(new THREE.SphereGeometry(0.055, 14, 10), nutM);
+    n.scale.set(1, 0.85, 1.1);
+    const a = i * 2.4, r = 0.03 + (i % 3) * 0.045;
+    n.position.set(1.55 + Math.cos(a) * r, 0.1 + Math.floor(i / 5) * 0.06, 0.45 + Math.sin(a) * r);
+    n.castShadow = true; scene.add(n);
+  }
+}
+
+// ----- control panel -----
+const panelCx = W / 2 - panelW / 2;
+const pf = fz + 0.001;
+// seam between door and panel
+const seam = new THREE.Mesh(new THREE.PlaneGeometry(0.006, H - 0.06), new THREE.MeshBasicMaterial({ color: 0xcfcfcb }));
+seam.position.set(-W / 2 + doorW + 0.002, cy, pf + 0.0005);
+mw.add(seam);
+
+function makeKnob(y, ticksFn) {
+  const g = new THREE.Group();
+  g.position.set(panelCx, y, pf);
+  // base ring + recessed seat
+  const seat = new THREE.Mesh(new THREE.CylinderGeometry(0.135, 0.135, 0.006, 48), new THREE.MeshStandardMaterial({ color: 0xe6e6e3, roughness: 0.5 }));
+  seat.rotation.x = Math.PI / 2; seat.position.z = 0.003; g.add(seat);
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.128, 0.004, 12, 64), new THREE.MeshStandardMaterial({ color: 0xd2d2cf, roughness: 0.5 }));
+  ring.position.z = 0.006; g.add(ring);
+  // knob: flared skirt, dished top
+  const knobGroup = new THREE.Group(); g.add(knobGroup);
+  const prof = [[0.0, 0], [0.108, 0], [0.108, 0.012], [0.099, 0.03], [0.092, 0.066], [0.086, 0.074], [0.07, 0.072], [0.03, 0.066], [0.0, 0.064]].map(([x, y]) => new THREE.Vector2(x, y));
+  const k = new THREE.Mesh(new THREE.LatheGeometry(prof, 64), whiteKnob);
+  k.rotation.x = Math.PI / 2; k.position.z = 0.006; k.castShadow = true; knobGroup.add(k);
+  const mark = new THREE.Mesh(new THREE.PlaneGeometry(0.011, 0.055), new THREE.MeshBasicMaterial({ color: 0x80807c }));
+  mark.position.set(0, 0.035, 0.0788); knobGroup.add(mark);
+  ticksFn?.(g);
+  mw.add(g);
+  return knobGroup;
+}
+// power knob ticks: I, II, III + snowflake / sparkle ends
+const powerKnob = makeKnob(cy + 0.255, (g) => {
+  for (let i = 0; i < 5; i++) {
+    const a = THREE.MathUtils.degToRad(-120 + i * 60);
+    const t = new THREE.Mesh(new THREE.PlaneGeometry(0.008, i % 2 ? 0.022 : 0.03), printMat);
+    t.position.set(Math.sin(a) * 0.17, Math.cos(a) * 0.17, 0.0105); t.rotation.z = -a; g.add(t);
+  }
+  const lab = new THREE.Mesh(new THREE.PlaneGeometry(0.17, 0.042), new THREE.MeshBasicMaterial({ map: textTexture('Power', 48, '#8a8a86', 'sans-serif', 2), transparent: true }));
+  lab.position.set(-0.1, 0.195, 0.0105); g.add(lab);
+});
+// timer knob with many ticks
+const timerKnob = makeKnob(cy - 0.115, (g) => {
+  for (let i = 0; i < 21; i++) {
+    const a = THREE.MathUtils.degToRad(-150 + i * 15);
+    const t = new THREE.Mesh(new THREE.PlaneGeometry(0.005, i % 5 ? 0.014 : 0.024), printMat);
+    t.position.set(Math.sin(a) * 0.168, Math.cos(a) * 0.168, 0.0105); t.rotation.z = -a; g.add(t);
+  }
+  const lab = new THREE.Mesh(new THREE.PlaneGeometry(0.17, 0.042), new THREE.MeshBasicMaterial({ map: textTexture('Timer', 48, '#8a8a86', 'sans-serif', 2), transparent: true }));
+  lab.position.set(-0.1, 0.195, 0.0105); g.add(lab);
+});
+// round door-release button
+const btnGroup = new THREE.Group();
+btnGroup.position.set(panelCx, cy - 0.405, pf);
+const btn = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.03, 48), new THREE.MeshStandardMaterial({ color: 0xf6f6f4, roughness: 0.35 }));
+btn.rotation.x = Math.PI / 2; btn.position.z = 0.012; btn.castShadow = true;
+const btnRim = new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.003, 12, 48), new THREE.MeshStandardMaterial({ color: 0xc9c9c6, roughness: 0.5 }));
+btnRim.position.z = 0.027;
+btnGroup.add(btn, btnRim);
+mw.add(btnGroup);
+
+// ---------- interaction ----------
+let doorTarget = 0, doorAngle = 0;
+const knobTargets = new Map([[powerKnob, 0], [timerKnob, 0]]);
+const knobAngles = new Map([[powerKnob, 0], [timerKnob, 0]]);
+const raycaster = new THREE.Raycaster();
+const ndc = new THREE.Vector2();
+let downPos = null;
+
+// simple orbit (drag) with limits
+let az = -0.08, el = 0.09, dist = 6.8;
+const target = new THREE.Vector3(0, 0.65, 0);
+let mx = 0, my = 0, pxs = 0, pys = 0;
+addEventListener('pointermove', (e) => { mx = e.clientX / innerWidth - 0.5; my = e.clientY / innerHeight - 0.5; });
+function updateCamera() {
+  pxs += (mx - pxs) * 0.04; pys += (my - pys) * 0.04;
+  const A = az + pxs * 0.12, E = el + pys * 0.05;
+  camera.position.set(
+    target.x + dist * Math.sin(A) * Math.cos(E),
+    target.y + dist * Math.sin(E),
+    target.z + dist * Math.cos(A) * Math.cos(E));
+  camera.lookAt(target);
+}
+let drag = false, lx = 0, ly = 0;
+renderer.domElement.addEventListener('pointerdown', (e) => { drag = true; lx = e.clientX; ly = e.clientY; downPos = [e.clientX, e.clientY]; renderer.domElement.setPointerCapture(e.pointerId); });
+renderer.domElement.addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  az = THREE.MathUtils.clamp(az - (e.clientX - lx) * 0.006, -1.3, 1.3);
+  el = THREE.MathUtils.clamp(el + (e.clientY - ly) * 0.005, -0.05, 0.9);
+  lx = e.clientX; ly = e.clientY;
+});
+renderer.domElement.addEventListener('pointerup', (e) => {
+  drag = false;
+  if (!downPos || Math.hypot(e.clientX - downPos[0], e.clientY - downPos[1]) > 4) return;
+  ndc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  const hits = raycaster.intersectObjects(mw.children, true);
+  for (const h of hits) {
+    let o = h.object;
+    while (o) {
+      if (o === doorPivot || o === btnGroup) { doorTarget = doorTarget ? 0 : 1; return; }
+      for (const k of [powerKnob, timerKnob]) if (o === k || o === k.parent) {
+        knobTargets.set(k, knobTargets.get(k) + (k === powerKnob ? 60 : 45));
+        if (k === powerKnob && knobTargets.get(k) > 120) knobTargets.set(k, -120 + 0);
+        return;
+      }
+      o = o.parent;
+    }
+  }
+});
+renderer.domElement.addEventListener('wheel', (e) => { dist = THREE.MathUtils.clamp(dist + e.deltaY * 0.004, 3.5, 10); e.preventDefault(); }, { passive: false });
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight); fit();
+});
+function fit() { // keep the microwave fully visible on narrow screens
+  dist = Math.max(dist, 0);
+  camera.fov = camera.aspect < 1 ? 30 / Math.min(camera.aspect * 1.1, 1) : 30;
+  camera.updateProjectionMatrix();
+}
+fit();
+
+scene.traverse(o => { const m = o.material; if (m && m.isMeshStandardMaterial) m.envMapIntensity = m.isMeshPhysicalMaterial ? 0.55 : 0.35; });
+
+// ---------- loop ----------
+const clock = new THREE.Clock();
+function tick() {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  doorAngle += (doorTarget - doorAngle) * (1 - Math.exp(-dt * 7));
+  doorPivot.rotation.y = -doorAngle * 1.75;
+  for (const [k, t] of knobTargets) {
+    const cur = knobAngles.get(k) + (t - knobAngles.get(k)) * (1 - Math.exp(-dt * 10));
+    knobAngles.set(k, cur);
+    k.rotation.z = -THREE.MathUtils.degToRad(cur);
+  }
+  updateCamera();
+  renderer.render(scene, camera);
+  requestAnimationFrame(tick);
+}
+tick();
+</script>
+</body>
+</html>
