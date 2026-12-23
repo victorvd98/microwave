@@ -15,12 +15,14 @@ const PORT = Number(process.env.PORT || 8123);
 const HOST = process.env.HOST || '127.0.0.1';              // keep local; expose via a tunnel/n8n on the same machine
 const TOKEN = process.env.REQUEST_TOKEN || '';              // optional shared secret for POST /api/request
 const COOLDOWN_MS = Number(process.env.USER_COOLDOWN_S ?? 20) * 1000;
+const MAX_BUILDS_PER_DAY = Number(process.env.MAX_BUILDS_PER_DAY || 0);   // 0 = unlimited; cached items always play
 const MAX_PENDING = Number(process.env.MAX_PENDING || 10);
 const CONCURRENCY = Number(process.env.BUILD_CONCURRENCY || 1);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CACHE_DIR = path.join(ROOT, 'server', 'cache');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml' };
 
+if (!MOCK) (await import('./llm.js')).assertCredentials();
 const { guard } = MOCK ? { guard: null } : await import('./guard.js');
 const { buildItemCode } = MOCK ? { buildItemCode: null } : await import('./agent.js');
 const { mockGuard, mockAgent } = await import('./mock.js');
@@ -45,7 +47,8 @@ async function serveStatic(req, res, url) {
 
 // ── request pipeline ──
 const lastByUser = new Map();
-let pending = 0, active = 0; const waiting = [];
+let pending = 0, active = 0, buildsToday = 0, buildDay = '', spentToday = 0;
+const today = () => new Date().toISOString().slice(0, 10); const waiting = [];
 const slot = () => new Promise((r) => { const go = () => { active++; r(); }; active < CONCURRENCY ? go() : waiting.push(go); });
 const release = () => { active--; waiting.shift()?.(); };
 
@@ -57,20 +60,30 @@ function deliver(item) { if (clients.size) send({ type: 'item', ...item }); else
 async function handle(rawName, by) {
   const log = (...a) => console.log(`[${by}]`, ...a);
   try {
-    send({ type: 'status', by, text: 'Checking…' });
-    const g = await runGuard(rawName);
-    if (!g.allowed) { log('rejected:', g.reason); return send({ type: 'rejected', by, reason: g.reason }); }
-    log('allowed:', g.name);
-    let item = MOCK ? null : await readCache(g.slug);
+    // Fast path: the text is already a name we have built (only guard-approved names are ever cached), so skip the guard call too.
+    const quick = /^[a-z][a-z \-]{1,38}[a-z]$/i.test(rawName.trim()) ? rawName.trim().toLowerCase().replace(/[^a-z]+/g, '-').replace(/^-|-$/g, '') : '';
+    let item = !MOCK && quick ? await readCache(quick) : null, g;
+    if (item) g = { name: item.name, slug: quick };
+    else {
+      send({ type: 'status', by, text: 'Checking…' });
+      g = await runGuard(rawName);
+      if (!g.allowed) { log('rejected:', g.reason); return send({ type: 'rejected', by, reason: g.reason }); }
+      log('allowed:', g.name);
+      item = MOCK ? null : await readCache(g.slug);
+    }
     if (item) log('cache hit');
     else {
+      if (buildDay !== today()) { buildDay = today(); buildsToday = 0; spentToday = 0; }
+      if (MAX_BUILDS_PER_DAY && buildsToday >= MAX_BUILDS_PER_DAY) { log('daily build cap reached'); return send({ type: 'rejected', by, reason: "Today's new-item budget is used up - try something already seen, or come back tomorrow." }); }
+      buildsToday++;
       await slot();
       try {
         send({ type: 'status', by, name: g.name, text: `Modeling ${g.name}…` });
         const t0 = Date.now();
         item = await runAgent(g.name, (code) => renderer.render(code), (text) => send({ type: 'status', by, name: g.name, text }));
-        log(`built in ${((Date.now() - t0) / 1000).toFixed(1)}s`, item.stats);
-        delete item.png; if (!MOCK) await writeCache(g.slug, item);
+        spentToday += item.cost || 0;
+        log(`built in ${((Date.now() - t0) / 1000).toFixed(1)}s, ~$${(item.cost || 0).toFixed(3)} (today: ${buildsToday} builds, ~$${spentToday.toFixed(2)})`);
+        delete item.png; delete item.cost; if (!MOCK) await writeCache(g.slug, item);
       } finally { release(); }
     }
     deliver({ name: item.name, by, code: item.code, tags: item.tags, hints: item.hints });
@@ -121,7 +134,7 @@ console.log(`microwave server on http://${HOST}:${PORT}  ${MOCK ? '(MOCK AI - no
 await renderer.start();
 console.log('renderer ready');
 if (!MOCK) {
-  const { MODELS } = await import('./llm.js');
-  console.log(`models: guard=${MODELS.guard} agent=${MODELS.agent}`);
+  const { MODELS, PROVIDER } = await import('./llm.js');
+  console.log(`provider=${PROVIDER} models: guard=${MODELS.guard} agent=${MODELS.agent}`);
 }
 process.on('SIGINT', async () => { await renderer.stop(); process.exit(0); });
