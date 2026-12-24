@@ -2,7 +2,7 @@
 // so the first click/keypress on the page unlocks it (OBS browser sources are allowed to autoplay).
 export class Sfx {
   constructor() {
-    this.ctx = null; this.humNodes = null; this.crackleTimer = null; this.muted = false;
+    this.ctx = null; this.humNodes = null; this.pumpNodes = null; this.crackleTimer = null; this.muted = false;
     this.musicOn = !/[?&]music=0/.test(location.search); this.musicTimer = null; this.step = 0; this.nextT = 0;
     const unlock = () => this.unlock();
     addEventListener('pointerdown', unlock); addEventListener('keydown', unlock);
@@ -115,8 +115,34 @@ export class Sfx {
     clearInterval(this.crackleTimer); this.crackleTimer = null;
     if (on) this.crackleTimer = setInterval(() => this.noise(0.03, { type: 'highpass', freq: 2000 + Math.random() * 3000, gain: 0.05 + Math.random() * 0.1 }), 70);
   }
-  /** hard stop for everything looping (hum, crackle) - called after every show so nothing can ring on */
-  silence() { this.crackle(false); this.hum(false); }
+  // ---- hydraulic press sounds ----
+  hiss() { this.noise(0.7, { type: 'highpass', freq: 3500, gain: 0.16 }); }
+  crunch() { this.noise(0.09, { type: 'bandpass', freq: 900 + Math.random() * 900, q: 1.4, gain: 0.55 }); this.tone(220 + Math.random() * 120, 70, 0.1, { type: 'square', gain: 0.1 }); this.noise(0.05, { type: 'highpass', freq: 3500, gain: 0.25, delay: 0.03 }); }
+  crack() { this.noise(0.05, { type: 'highpass', freq: 2500, gain: 0.8 }); this.noise(0.5, { type: 'bandpass', freq: 3000, q: 0.8, gain: 0.45, delay: 0.02 }); this.tone(180, 60, 0.15, { gain: 0.4 }); for (let i = 0; i < 7; i++) this.noise(0.04, { type: 'highpass', freq: 3000 + Math.random() * 3000, gain: 0.3, delay: 0.05 + Math.random() * 0.4 }); }
+  splat() { this.noise(0.25, { type: 'lowpass', freq: 700, gain: 0.8 }); this.tone(140, 55, 0.2, { gain: 0.5 }); this.noise(0.12, { type: 'bandpass', freq: 2000, q: 1, gain: 0.4, delay: 0.04 }); }
+  squish() { this.noise(0.16, { type: 'lowpass', freq: 500 + Math.random() * 300, gain: 0.25 }); }
+  groan() { this.tone(70 + Math.random() * 20, 38, 0.7, { type: 'sawtooth', gain: 0.22 }); this.tone(105, 55, 0.6, { type: 'square', gain: 0.07, delay: 0.05 }); this.noise(0.5, { type: 'bandpass', freq: 300, q: 2, gain: 0.2 }); }
+  /** hydraulic pump motor: on/off, and pumpLoad(0..1) raises pitch and volume as the press strains */
+  pump(on) {
+    if (!this.ctx) return;
+    if (on && this.ok && !this.pumpNodes) {
+      const t = this.ctx.currentTime, g = this.ctx.createGain(), f = this.ctx.createBiquadFilter();
+      f.type = 'lowpass'; f.frequency.value = 380; g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.01);
+      const o1 = this.ctx.createOscillator(), o2 = this.ctx.createOscillator(); o1.type = 'sawtooth'; o2.type = 'square'; o1.frequency.value = 46; o2.frequency.value = 92.7;
+      o1.connect(f); o2.connect(f); f.connect(g).connect(this.master); o1.start(); o2.start(); this.pumpNodes = { g, o1, o2, f };
+    } else if (!on && this.pumpNodes) {
+      const { g, o1, o2 } = this.pumpNodes, t = this.ctx.currentTime; g.gain.cancelScheduledValues(t); g.gain.setValueAtTime(Math.max(g.gain.value, 0.0001), t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.3);
+      o1.stop(t + 0.35); o2.stop(t + 0.35); this.pumpNodes = null;
+    }
+  }
+  pumpLoad(v) {
+    if (!this.pumpNodes) return;
+    const { g, o1, o2, f } = this.pumpNodes, t = this.ctx.currentTime;
+    const base = 46 + 34 * v; o1.frequency.setTargetAtTime(base, t, 0.1); o2.frequency.setTargetAtTime(base * 2.015, t, 0.1);
+    f.frequency.setTargetAtTime(300 + 700 * v, t, 0.1); g.gain.setTargetAtTime(v < 0.01 ? 0.0001 : 0.05 + 0.09 * v, t, 0.12);
+  }
+  /** hard stop for everything looping (hum, crackle, pump) - called after every show so nothing can ring on */
+  silence() { this.crackle(false); this.hum(false); this.pump(false); }
   hum(on) {
     if (!this.ctx) return;
     if (on && !this.ok) return;

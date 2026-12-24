@@ -97,7 +97,7 @@ export function makeToolkit(rnd) {
   T.group = (...kids) => { const g = new THREE.Group(); for (const k of kids.flat()) if (k) g.add(k); return g; };
   /** position / rotate (radians) / uniform scale an object; returns it */
   T.at = (obj, { x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0, s = 1 } = {}) => { obj.position.set(x, y, z); obj.rotation.set(rx, ry, rz); obj.scale.multiplyScalar(s); return obj; };
-  /** name a part so cooking effects can target it (e.g. 'shell', 'yolk', 'tine') */
+  /** name a part so crush effects can target it (e.g. 'shell', 'yolk', 'tine') */
   T.name = (obj, n) => { obj.name = String(n).slice(0, 32); return obj; };
   /** n copies around the Y axis at radius R. fn(i, angle) builds each child pointing along +X (it ends up facing outward) */
   T.ring = (n, R, fn) => { const g = new THREE.Group(); for (let i = 0; i < n; i++) { const a = (i / n) * Math.PI * 2, o = fn(i, a); o.position.x += R; const w = new THREE.Group(); w.add(o); w.rotation.y = -a; g.add(w); } return g; };

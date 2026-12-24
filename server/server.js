@@ -1,4 +1,4 @@
-// Microwave stream server.
+// Stream server for the show picked by GAME (microwave | press). See server/games.js.
 //   • serves the 3D page (static files) with the CORS headers the sandboxed iframe needs
 //   • POST /api/request {name, by}   ← n8n (or anything) sends one viewer message here
 //   • WS   /ws                        → the stream page receives {type:'item'|'status'|'rejected', ...}
@@ -10,20 +10,26 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { Renderer } from './renderer.js';
+import { GAME } from './games.js';
 
 const MOCK = process.env.MOCK_AI === '1';
-const PORT = Number(process.env.PORT || 8123);
+const PORT = Number(process.env.PORT || GAME.port);
 const HOST = process.env.HOST || '127.0.0.1';              // keep local; expose via a tunnel/n8n on the same machine
 const TOKEN = process.env.REQUEST_TOKEN || '';              // optional shared secret for POST /api/request
 const COOLDOWN_MS = Number(process.env.USER_COOLDOWN_S ?? 20) * 1000;
 const MAX_BUILDS_PER_DAY = Number(process.env.MAX_BUILDS_PER_DAY || 0);   // 0 = unlimited; cached items always play
-const PREFIX = process.env.CHAT_PREFIX ?? '!mw';
+const PREFIX = process.env.CHAT_PREFIX ?? GAME.prefix;
 const MAX_PENDING = Number(process.env.MAX_PENDING || 10);
 const CONCURRENCY = Number(process.env.BUILD_CONCURRENCY || 1);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CACHE_DIR = path.join(ROOT, 'server', 'cache');
+const CACHE_DIR = path.join(ROOT, 'server', 'cache', GAME.id);     // one cache per show (the physical tags differ)
+const GAME_DIR = path.join(ROOT, 'games', GAME.id);
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml' };
 
+if (GAME.id === 'microwave') {   // legacy layout: server/cache/*.json belonged to the microwave
+  const legacy = path.join(ROOT, 'server', 'cache');
+  try { const old = (await fs.readdir(legacy)).filter((f) => f.endsWith('.json')); if (old.length) { await fs.mkdir(CACHE_DIR, { recursive: true }); for (const f of old) await fs.rename(path.join(legacy, f), path.join(CACHE_DIR, f)); console.log(`moved ${old.length} cached items to server/cache/microwave/`); } } catch {}
+}
 if (!MOCK) (await import('./llm.js')).assertCredentials();
 const { guard } = MOCK ? { guard: null } : await import('./guard.js');
 const { buildItemCode } = MOCK ? { buildItemCode: null } : await import('./agent.js');
@@ -35,16 +41,21 @@ let undelivered = [];                                       // items produced wh
 const send = (msg) => { const s = JSON.stringify(msg); for (const c of clients) if (c.readyState === 1) c.send(s); };
 
 // ── static files ──
-const BLOCKED = /^\/(server|node_modules|\.git|\.claude)(\/|$)|(^|\/)\.[^/]|package(-lock)?\.json$/;
+const BLOCKED = /^\/(server|scripts|node_modules|\.git|\.claude)(\/|$)|(^|\/)\.[^/]|package(-lock)?\.json$/;
 async function serveStatic(req, res, url) {
   let p = decodeURIComponent(url.pathname); if (p === '/') p = '/index.html';
-  const file = path.join(ROOT, p);
-  if (!file.startsWith(ROOT + path.sep) || BLOCKED.test(p)) { res.writeHead(404); return res.end('not found'); }
-  try {
-    const buf = await fs.readFile(file);
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache', 'Access-Control-Allow-Origin': '*' });
-    res.end(buf);
-  } catch { res.writeHead(404, { 'Access-Control-Allow-Origin': '*' }); res.end('not found'); }
+  if (BLOCKED.test(p) || /^\/games(\/|$)/.test(p)) { res.writeHead(404); return res.end('not found'); }
+  // the show's own files (games/<id>/) win over the shared ones in the project root
+  for (const base of [GAME_DIR, ROOT]) {
+    const file = path.join(base, p);
+    if (!file.startsWith(base + path.sep)) continue;
+    try {
+      const buf = await fs.readFile(file);
+      res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache', 'Access-Control-Allow-Origin': '*' });
+      return res.end(buf);
+    } catch { /* try the next base */ }
+  }
+  res.writeHead(404, { 'Access-Control-Allow-Origin': '*' }); res.end('not found');
 }
 
 // ── request pipeline ──
@@ -152,7 +163,7 @@ server.on('upgrade', (req, socket, head) => {
 
 const renderer = new Renderer(`http://127.0.0.1:${PORT}`);
 await new Promise((r) => server.listen(PORT, HOST, r));
-console.log(`microwave server on http://${HOST}:${PORT}  ${MOCK ? '(MOCK AI - no API calls)' : '(live AI)'}`);
+console.log(`${GAME.title} server on http://${HOST}:${PORT}  ${MOCK ? '(MOCK AI - no API calls)' : '(live AI)'}`);
 await renderer.start();
 console.log('renderer ready');
 if (!MOCK) {

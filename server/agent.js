@@ -4,7 +4,8 @@ import { SYSTEM_PROMPT, TOOLS } from './prompt.js';
 
 const MAX_TURNS = Number(process.env.AGENT_MAX_TURNS || 8);
 const MAX_PREVIEWS = Number(process.env.AGENT_MAX_PREVIEWS || 5);
-const TAGS = new Set(['metal', 'foil', 'sealed_liquid', 'pressurized', 'explosive', 'flammable', 'meltable', 'popping', 'water_rich']);
+import { GAME } from './games.js';
+const TAGS = new Set(GAME.tags);
 // Rough list prices, $ per million tokens [input, output]. Only used for the cost estimate in the log.
 const PRICE = { 'claude-opus-5-5': [4, 20], 'claude-sonnet-5-5': [2, 10], 'claude-haiku-5-5': [0.1, 0.5], 'gpt-6-luna': [0.2, 1.0], 'gpt-5.6-luna': [0.2, 1.2], 'gpt-6.1-terra': [1.0, 5.0] };
 const price = () => PRICE[MODELS.agent];

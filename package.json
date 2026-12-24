@@ -1,14 +1,24 @@
 {
-  "name": "microwave-stream",
+  "name": "mw-streams",
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "node --env-file-if-exists=.env server/server.js",
-    "mock": "MOCK_AI=1 node --env-file-if-exists=.env server/server.js",
-    "cheap": "LLM_PROVIDER=openai AGENT_MAX_PREVIEWS=2 AGENT_MAX_TURNS=5 MAX_BUILDS_PER_DAY=30 USER_COOLDOWN_S=0 node --env-file-if-exists=.env server/server.js",
-    "cheap:claude": "LLM_PROVIDER=anthropic GUARD_MODEL=claude-haiku-5-5 AGENT_MODEL=claude-haiku-5-5 AGENT_EFFORT=low AGENT_MAX_PREVIEWS=2 AGENT_MAX_TURNS=5 FALLBACKS=0 MAX_BUILDS_PER_DAY=30 USER_COOLDOWN_S=0 node --env-file-if-exists=.env server/server.js",
-    "models": "node --env-file-if-exists=.env scripts/models.mjs",
-    "stream": "LLM_PROVIDER=openai AGENT_MODEL=gpt-6.1-terra AGENT_MAX_PREVIEWS=3 AGENT_MAX_TURNS=6 MAX_BUILDS_PER_DAY=40 node --env-file-if-exists=.env server/server.js"
+    "microwave": "node scripts/run.mjs microwave",
+    "microwave:mock": "node scripts/run.mjs microwave mock",
+    "microwave:cheap": "node scripts/run.mjs microwave cheap",
+    "microwave:claude": "node scripts/run.mjs microwave claude",
+    "microwave:stream": "node scripts/run.mjs microwave stream",
+    "hydraulic-press": "node scripts/run.mjs press",
+    "hydraulic-press:mock": "node scripts/run.mjs press mock",
+    "hydraulic-press:cheap": "node scripts/run.mjs press cheap",
+    "hydraulic-press:claude": "node scripts/run.mjs press claude",
+    "hydraulic-press:stream": "node scripts/run.mjs press stream",
+    "start": "node scripts/run.mjs microwave",
+    "mock": "node scripts/run.mjs microwave mock",
+    "cheap": "node scripts/run.mjs microwave cheap",
+    "cheap:claude": "node scripts/run.mjs microwave claude",
+    "stream": "node scripts/run.mjs microwave stream",
+    "models": "node --env-file-if-exists=.env scripts/models.mjs"
   },
   "engines": {
     "node": ">=22.9"
