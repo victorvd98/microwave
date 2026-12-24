@@ -16,6 +16,7 @@ const HOST = process.env.HOST || '127.0.0.1';              // keep local; expose
 const TOKEN = process.env.REQUEST_TOKEN || '';              // optional shared secret for POST /api/request
 const COOLDOWN_MS = Number(process.env.USER_COOLDOWN_S ?? 20) * 1000;
 const MAX_BUILDS_PER_DAY = Number(process.env.MAX_BUILDS_PER_DAY || 0);   // 0 = unlimited; cached items always play
+const PREFIX = process.env.CHAT_PREFIX ?? '!mw';
 const MAX_PENDING = Number(process.env.MAX_PENDING || 10);
 const CONCURRENCY = Number(process.env.BUILD_CONCURRENCY || 1);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -93,6 +94,18 @@ async function handle(rawName, by) {
   } finally { pending--; }
 }
 
+/** Shared by POST /api/request and the YouTube chat poller. Applies sanitising, queue cap and per-user cooldown. */
+function accept(rawName, rawBy) {
+  const name = String(rawName ?? '').slice(0, 80), by = String(rawBy ?? 'chat').replace(/[^\w .\-@]/g, '').slice(0, 24).trim() || 'chat';
+  if (!name.trim()) return { status: 400, body: { error: 'name required' } };
+  if (pending >= MAX_PENDING) return { status: 429, body: { error: 'queue full' } };
+  const now = Date.now(), last = lastByUser.get(by) || 0;
+  if (COOLDOWN_MS && now - last < COOLDOWN_MS) return { status: 429, body: { error: 'cooldown', retry_in_s: Math.ceil((COOLDOWN_MS - (now - last)) / 1000) } };
+  lastByUser.set(by, now); pending++;
+  handle(name, by);
+  return { status: 202, body: { status: 'accepted' } };
+}
+
 function body(req, max = 4096) {
   return new Promise((resolve, reject) => { let n = 0; const ch = []; req.on('data', (d) => { n += d.length; if (n > max) { reject(new Error('too large')); req.destroy(); } else ch.push(d); }); req.on('end', () => resolve(Buffer.concat(ch).toString('utf8'))); req.on('error', reject); });
 }
@@ -105,14 +118,8 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/request' && req.method === 'POST') {
     if (TOKEN && req.headers['x-token'] !== TOKEN) return json(res, 401, { error: 'bad token' });
     let d; try { d = JSON.parse(await body(req)); } catch { return json(res, 400, { error: 'bad json' }); }
-    const name = String(d.name ?? '').slice(0, 80), by = String(d.by ?? 'chat').replace(/[^\w .\-@]/g, '').slice(0, 24) || 'chat';
-    if (!name.trim()) return json(res, 400, { error: 'name required' });
-    if (pending >= MAX_PENDING) return json(res, 429, { error: 'queue full' });
-    const now = Date.now(), last = lastByUser.get(by) || 0;
-    if (COOLDOWN_MS && now - last < COOLDOWN_MS) return json(res, 429, { error: 'cooldown', retry_in_s: Math.ceil((COOLDOWN_MS - (now - last)) / 1000) });
-    lastByUser.set(by, now); pending++;
-    handle(name, by);
-    return json(res, 202, { status: 'accepted' });
+    const r = accept(d.name, d.by);
+    return json(res, r.status, r.body);
   }
   if (req.method === 'GET') return serveStatic(req, res, url);
   res.writeHead(405); res.end();
@@ -123,7 +130,7 @@ server.on('upgrade', (req, socket, head) => {
   if (new URL(req.url, 'http://x').pathname !== '/ws') return socket.destroy();
   wss.handleUpgrade(req, socket, head, (ws) => {
     clients.add(ws); ws.on('close', () => clients.delete(ws)); ws.on('error', () => {});
-    ws.send(JSON.stringify({ type: 'hello', mock: MOCK }));
+    ws.send(JSON.stringify({ type: 'hello', mock: MOCK, prefix: PREFIX }));
     const flush = undelivered; undelivered = []; for (const it of flush) ws.send(JSON.stringify({ type: 'item', ...it }));
   });
 });
@@ -138,3 +145,23 @@ if (!MOCK) {
   console.log(`provider=${PROVIDER} models: guard=${MODELS.guard} agent=${MODELS.agent}`);
 }
 process.on('SIGINT', async () => { await renderer.stop(); process.exit(0); });
+
+if (process.env.YOUTUBE_VIDEO_ID && process.env.YOUTUBE_API_KEY) {
+  const { startYouTubeChat } = await import('./youtube.js');
+  startYouTubeChat({
+    videoId: process.env.YOUTUBE_VIDEO_ID.trim(), apiKey: process.env.YOUTUBE_API_KEY.trim(), prefix: PREFIX,
+    pollMs: Number(process.env.CHAT_POLL_MS || 15000), skipBacklog: process.env.CHAT_REPLAY !== '1',
+    submit: (text, by) => { const r = accept(text, by); console.log(`[youtube] ${by}: ${text.slice(0, 40)} -> ${r.status}`); },
+  });
+  console.log(`youtube chat: video ${process.env.YOUTUBE_VIDEO_ID.trim()}, requests start with "${PREFIX}"`);
+}
+
+if (process.env.TWITCH_CHANNEL) {
+  const { startTwitchChat } = await import('./twitch.js');
+  startTwitchChat({
+    channel: process.env.TWITCH_CHANNEL, prefix: PREFIX,
+    submit: (text, by) => { const r = accept(text, by); console.log(`[twitch] ${by}: ${text.slice(0, 40)} -> ${r.status}`); },
+  });
+  console.log(`twitch chat: #${process.env.TWITCH_CHANNEL.replace(/^#/, '')}, requests start with "${PREFIX}"`);
+}
+if (!process.env.TWITCH_CHANNEL && !(process.env.YOUTUBE_VIDEO_ID && process.env.YOUTUBE_API_KEY)) console.log('chat: off (set TWITCH_CHANNEL in .env to read Twitch chat). You can still type in the page or POST /api/request.');

@@ -11,7 +11,11 @@ npm run cheap:claude      # same idea on Claude Haiku
 npm start                 # no caps, provider defaults (OpenAI if only OPENAI_API_KEY is set, else Claude Opus)
 npm run mock              # no API calls: canned items, to test the pipeline
 ```
-Open http://127.0.0.1:8123 in Chrome (add `?clean` for the OBS browser source). Needs Node 20.6+ and Google Chrome (previews render in headless Chrome).
+Open http://127.0.0.1:8123 in Chrome (add `?clean` for the OBS browser source). Needs Node 22.9+ and Google Chrome or Chromium (previews render in headless Chrome; set `CHROME_PATH` if it isn't found automatically). Works on macOS and Linux.
+
+## Going live (chat)
+Set `TWITCH_CHANNEL=yourchannel` in `.env` (Twitch chat is read anonymously, no key needed), or `YOUTUBE_API_KEY` + `YOUTUBE_VIDEO_ID` for YouTube. Then `npm run stream`.
+Viewers type `!mw rubber duck` (change with `CHAT_PREFIX`; empty = every message). OBS: Browser Source → `http://127.0.0.1:8123/?clean`, 1920x1080.
 
 ## Feeding it (n8n or anything)
 `POST http://127.0.0.1:8123/api/request` with `{"name": "rubber duck", "by": "viewer_name"}` (header `x-token` if `REQUEST_TOKEN` is set).

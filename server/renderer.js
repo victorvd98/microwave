@@ -5,10 +5,20 @@ import { chromium } from 'playwright-core';
 export class Renderer {
   constructor(baseUrl) { this.base = baseUrl; this.chain = Promise.resolve(); }
   async start() {
-    this.browser = await chromium.launch({
-      channel: process.env.CHROME_CHANNEL || 'chrome', headless: true,
-      args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--disable-dev-shm-usage'],
-    });
+    const args = ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--disable-dev-shm-usage'];
+    if (process.env.CHROME_NO_SANDBOX === '1' || process.getuid?.() === 0) args.push('--no-sandbox');   // needed when running as root (e.g. in a container)
+    // Browser lookup: CHROME_PATH → Chrome channel (macOS/Windows/Linux google-chrome) → common Linux install paths (Chrome/Chromium).
+    const candidates = [];
+    if (process.env.CHROME_PATH) candidates.push({ executablePath: process.env.CHROME_PATH });
+    else {
+      candidates.push({ channel: process.env.CHROME_CHANNEL || 'chrome' });
+      for (const p of ['/usr/bin/google-chrome-stable', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/snap/bin/chromium', '/usr/local/bin/chromium']) candidates.push({ executablePath: p });
+    }
+    let lastErr;
+    for (const c of candidates) {
+      try { this.browser = await chromium.launch({ headless: true, args, ...c }); break; } catch (e) { lastErr = e; }
+    }
+    if (!this.browser) throw new Error('Could not start Chrome/Chromium for item previews. Install Google Chrome or Chromium, or set CHROME_PATH=/path/to/chrome. Last error: ' + String(lastErr?.message).split('\n')[0]);
     await this.open();
   }
   async open() {

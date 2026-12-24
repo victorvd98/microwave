@@ -7,10 +7,11 @@
     "mock": "MOCK_AI=1 node --env-file-if-exists=.env server/server.js",
     "cheap": "LLM_PROVIDER=openai AGENT_MAX_PREVIEWS=2 AGENT_MAX_TURNS=5 MAX_BUILDS_PER_DAY=30 USER_COOLDOWN_S=0 node --env-file-if-exists=.env server/server.js",
     "cheap:claude": "LLM_PROVIDER=anthropic GUARD_MODEL=claude-haiku-5-5 AGENT_MODEL=claude-haiku-5-5 AGENT_EFFORT=low AGENT_MAX_PREVIEWS=2 AGENT_MAX_TURNS=5 FALLBACKS=0 MAX_BUILDS_PER_DAY=30 USER_COOLDOWN_S=0 node --env-file-if-exists=.env server/server.js",
-    "models": "node --env-file-if-exists=.env scripts/models.mjs"
+    "models": "node --env-file-if-exists=.env scripts/models.mjs",
+    "stream": "LLM_PROVIDER=openai AGENT_MAX_PREVIEWS=2 AGENT_MAX_TURNS=5 MAX_BUILDS_PER_DAY=100 node --env-file-if-exists=.env server/server.js"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22.9"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",

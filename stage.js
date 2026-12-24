@@ -175,7 +175,7 @@ class Stage {
     const j = this.current;
     this.hud.innerHTML = j
       ? `<div class="lbl">${this.status || 'Now cooking'}</div><div class="nm">${esc(j.name)}</div><div class="by">requested by ${esc(j.by)}</div>${this.note ? `<div class="q">${esc(this.note)}</div>` : ''}${this.queue.length ? `<div class="q">Up next: ${this.queue.slice(0, 3).map((q) => esc(q.name)).join(', ')}${this.queue.length > 3 ? ` +${this.queue.length - 3}` : ''}</div>` : ''}`
-      : `<div class="lbl">Microwave</div><div class="nm">Waiting for an item</div>${this.queue.length ? `<div class="q">${this.queue.length} in queue</div>` : ''}${this.note ? `<div class="q">${esc(this.note)}</div>` : ''}`;
+      : `<div class="lbl">Microwave</div><div class="nm">Waiting for an item</div>${this.hintText ? `<div class="by">${esc(this.hintText)}</div>` : ''}${this.queue.length ? `<div class="q">${this.queue.length} in queue</div>` : ''}${this.note ? `<div class="q">${esc(this.note)}</div>` : ''}`;
   }
 }
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
