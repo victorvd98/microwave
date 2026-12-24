@@ -25,6 +25,28 @@ function inspect(root) {
   return { tris, meshes, materials: mats.size, names: [...names], size: [size.x, size.y, size.z].map((v) => +v.toFixed(3)) };
 }
 
+/**
+ * Object3D.toJSON() stores parametric geometries (BoxGeometry, SphereGeometry, RoundedBoxGeometry, ...) as just their
+ * constructor parameters, so ObjectLoader on the other side REBUILDS them and silently drops anything done to the vertices
+ * afterwards: T.displace lumps, RoundedBox rounding AND size (a 0.2 box came back as a 1x1x1 cube!). Baking every mesh to a plain
+ * BufferGeometry makes the JSON carry the real vertex data instead.
+ */
+function bake(root) {
+  const done = new Map();
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    let g = done.get(o.geometry);
+    if (!g) {
+      const src = o.geometry; g = new THREE.BufferGeometry();
+      for (const k of Object.keys(src.attributes)) g.setAttribute(k, src.attributes[k].clone());
+      if (src.index) g.setIndex(src.index.clone());
+      for (const gr of src.groups) g.addGroup(gr.start, gr.count, gr.materialIndex);
+      done.set(src, g);
+    }
+    o.geometry = g;
+  });
+}
+
 addEventListener('message', (e) => {
   if (e.source !== parent) return;
   const { id, code } = e.data || {};
@@ -34,7 +56,7 @@ addEventListener('message', (e) => {
     const T = makeToolkit(rnd);
     const root = new Function('THREE', 'T', '"use strict";\n' + code)(THREE, T);
     if (!root || !root.isObject3D) throw new Error('your code must `return` a THREE.Object3D (use T.group(...))');
-    const stats = inspect(root);
+    const stats = inspect(root); bake(root);
     parent.postMessage({ id, ok: true, json: root.toJSON(), stats }, '*');
   } catch (err) {
     parent.postMessage({ id, ok: false, error: String((err && err.message) || err).slice(0, 600) }, '*');

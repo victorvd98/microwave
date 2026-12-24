@@ -18,7 +18,7 @@ function connect() {
       stage.remote = (text, by) => fetch(origin + '/api/request', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: text, by }) })
         .then((r) => { if (r.status === 429) stage.setNote('Slow down a little - try again in a moment', 4); else if (!r.ok) stage.setNote('Request failed', 4); })
         .catch(() => stage.setNote('Server unreachable', 4));
-      if (new URLSearchParams(location.search).has('clean')) stage.hintText = m.prefix ? `Type  ${m.prefix} <item>  in chat` : 'Type an item in chat';   // stream view: tell viewers how to play
+      stage.setCommand(m.prefix);   // tell viewers how to play
       stage.setNote(m.mock ? 'AI connected (mock mode)' : 'AI connected', 3);
     } else if (m.type === 'status') {
       if (!stage.current) stage.setNote(`${m.by}: ${m.text}`);

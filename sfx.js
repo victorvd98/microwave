@@ -10,7 +10,9 @@ export class Sfx {
   unlock() {
     if (!this.ctx) {
       const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
-      this.ctx = new AC(); this.master = this.ctx.createGain(); this.master.gain.value = 0.55; this.master.connect(this.ctx.destination);
+      this.ctx = new AC(); this.master = this.ctx.createGain(); this.master.gain.value = 0.55;
+      const lim = this.ctx.createDynamicsCompressor(); lim.threshold.value = -10; lim.knee.value = 8; lim.ratio.value = 12; lim.attack.value = 0.003; lim.release.value = 0.15;   // limiter: stacked sounds used to clip
+      this.master.connect(lim); lim.connect(this.ctx.destination);
       const len = this.ctx.sampleRate * 1.5; this.noiseBuf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
       const d = this.noiseBuf.getChannelData(0); for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
       this.initMusicBus();
@@ -37,7 +39,7 @@ export class Sfx {
   initMusicBus() {
     const c = this.ctx; this.musicBus = c.createGain(); this.musicBus.gain.value = 0.5;
     const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 3200; lp.Q.value = 0.3;   // soft, "through the speaker" tone
-    const dl = c.createDelay(1); dl.delayTime.value = 0.32; const fb = c.createGain(); fb.gain.value = 0.28; const wet = c.createGain(); wet.gain.value = 0.22;
+    const dl = c.createDelay(1); dl.delayTime.value = 0.375; const fb = c.createGain(); fb.gain.value = 0.15; const wet = c.createGain(); wet.gain.value = 0.1;
     this.musicBus.connect(lp); lp.connect(this.master); lp.connect(dl); dl.connect(fb); fb.connect(dl); dl.connect(wet); wet.connect(this.master);
   }
   setMusic(on) { this.musicOn = on; if (on) this.startMusic(); else this.stopMusic(); }
@@ -110,19 +112,22 @@ export class Sfx {
   poof() { this.noise(0.35, { freq: 1800, gain: 0.25 }); this.tone(700, 1500, 0.2, { type: 'triangle', gain: 0.07 }); }
   zap() { this.noise(0.05, { type: 'bandpass', freq: 3500, q: 2, gain: 0.35 }); }
   crackle(on) {
-    clearInterval(this.crackleTimer);
+    clearInterval(this.crackleTimer); this.crackleTimer = null;
     if (on) this.crackleTimer = setInterval(() => this.noise(0.03, { type: 'highpass', freq: 2000 + Math.random() * 3000, gain: 0.05 + Math.random() * 0.1 }), 70);
   }
+  /** hard stop for everything looping (hum, crackle) - called after every show so nothing can ring on */
+  silence() { this.crackle(false); this.hum(false); }
   hum(on) {
-    if (!this.ok) return;
+    if (!this.ctx) return;
+    if (on && !this.ok) return;
     if (on && !this.humNodes) {
       const t = this.ctx.currentTime, g = this.ctx.createGain(), f = this.ctx.createBiquadFilter();
       f.type = 'lowpass'; f.frequency.value = 420; g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.07, t + 0.5);
       const o1 = this.ctx.createOscillator(), o2 = this.ctx.createOscillator(); o1.type = 'sawtooth'; o2.type = 'square'; o1.frequency.value = 100; o2.frequency.value = 50.5;
       o1.connect(f); o2.connect(f); f.connect(g).connect(this.master); o1.start(); o2.start(); this.humNodes = { g, o1, o2 };
     } else if (!on && this.humNodes) {
-      const { g, o1, o2 } = this.humNodes, t = this.ctx.currentTime; g.gain.cancelScheduledValues(t); g.gain.setValueAtTime(g.gain.value, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.25);
-      o1.stop(t + 0.3); o2.stop(t + 0.3); this.humNodes = null;
+      const { g, o1, o2 } = this.humNodes, t = this.ctx.currentTime; g.gain.cancelScheduledValues(t); g.gain.setValueAtTime(g.gain.value, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.18);
+      o1.stop(t + 0.2); o2.stop(t + 0.2); this.humNodes = null;
     }
   }
 }

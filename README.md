@@ -11,11 +11,11 @@ npm run cheap:claude      # same idea on Claude Haiku
 npm start                 # no caps, provider defaults (OpenAI if only OPENAI_API_KEY is set, else Claude Opus)
 npm run mock              # no API calls: canned items, to test the pipeline
 ```
-Open http://127.0.0.1:8123 in Chrome (add `?clean` for the OBS browser source). Needs Node 22.9+ and Google Chrome or Chromium (previews render in headless Chrome; set `CHROME_PATH` if it isn't found automatically). Works on macOS and Linux.
+Open http://127.0.0.1:8123 in Chrome. That is the stream view (graphics only, nothing clickable); add `?dev` for the test controls (text box, item buttons, sound toggles, orbit/click the microwave). `?music=0` turns the elevator music off. `npm run stream` uses `gpt-6.1-terra` for building (about $0.05 per NEW item, noticeably better models; max 40 new items/day); repeats are free from the cache (`server/cache`). Needs Node 22.9+ and Google Chrome or Chromium (previews render in headless Chrome; set `CHROME_PATH` if it isn't found automatically). Works on macOS and Linux.
 
 ## Going live (chat)
 Set `TWITCH_CHANNEL=yourchannel` in `.env` (Twitch chat is read anonymously, no key needed), or `YOUTUBE_API_KEY` + `YOUTUBE_VIDEO_ID` for YouTube. Then `npm run stream`.
-Viewers type `!mw rubber duck` (change with `CHAT_PREFIX`; empty = every message). OBS: Browser Source → `http://127.0.0.1:8123/?clean`, 1920x1080.
+Viewers type `!mw rubber duck` (change with `CHAT_PREFIX`; empty = every message). OBS: Browser Source → `http://127.0.0.1:8123/`, 1920x1080.
 
 ## Feeding it (n8n or anything)
 `POST http://127.0.0.1:8123/api/request` with `{"name": "rubber duck", "by": "viewer_name"}` (header `x-token` if `REQUEST_TOKEN` is set).

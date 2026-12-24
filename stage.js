@@ -75,12 +75,12 @@ class Stage {
     if (!job) return;
     this.busy = true; this.ctx.locked = true;
     try { await this.run(job); } catch (err) { console.error('stage run failed', err); this.reset(); }
-    this.busy = false; this.ctx.locked = false; this.current = null; this.refreshHud();
+    this.sfx.silence(); this.busy = false; this.ctx.locked = false; this.current = null; this.refreshHud();
     if (this.queue.length) this.next();
   }
 
   reset() {
-    this.fx.reset(); this.sfx.hum(false); this.sfx.crackle(false); this.spinTarget = 0; this.lampBase = 0.5; this.glassTarget = 1;
+    this.fx.reset(); this.sfx.silence(); this.spinTarget = 0; this.lampBase = 0.5; this.glassTarget = 1;
     while (this.turntable.children.length) this.turntable.remove(this.turntable.children[0]);
     this.ctx.setDoor(0); this.ctx.setKnob('timer', 0); this.ctx.setKnob('power', 0); this.camTo(0, 0.6);
   }
@@ -122,7 +122,7 @@ class Stage {
     await timerRun;
 
     // 5 — done
-    sfx.hum(false); sfx.crackle(false); this.spinTarget = 0; this.lampBase = 1.0; this.glassTarget = 1;
+    sfx.silence(); this.spinTarget = 0; this.lampBase = 1.0; this.glassTarget = 1;
     ctx.setKnob('power', 0); ctx.setKnob('timer', 0); sfx.ding();
     this.status = it.exploded ? 'Finished (rest in pieces)' : 'Finished'; this.refreshHud();
     await this.sleep(0.9);
@@ -135,24 +135,41 @@ class Stage {
     fx.reset(); this.lampBase = 0.5; ctx.setDoor(0); sfx.doorClose(); await this.camTo(0, 1.2);
   }
 
-  // ── HUD + test controls ──
+  // ── on-screen graphics ──
+  // Default = broadcast view for OBS: purely visual, nothing clickable, no inputs. `?dev` adds the test controls
+  // (text box, item buttons, sound toggles) and lets you orbit / click the microwave.
   buildHud() {
-    const clean = new URLSearchParams(location.search).has('clean');
+    const dev = new URLSearchParams(location.search).has('dev');
     const css = document.createElement('style');
     css.textContent = `
-      #stageHud { position: fixed; top: 16px; left: 16px; min-width: 210px; padding: 12px 16px; border-radius: 14px; background: rgba(250,243,230,0.82);
-        color: #4a3a28; font: 14px/1.35 system-ui, sans-serif; backdrop-filter: blur(6px); box-shadow: 0 6px 24px rgba(60,40,20,0.15); z-index: 5; pointer-events: none; }
-      #stageHud .lbl { font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: #9a8366; }
-      #stageHud .nm { font-size: 20px; font-weight: 650; text-transform: capitalize; }
-      #stageHud .by { color: #7d6a52; font-size: 13px; }
-      #stageHud .q { margin-top: 8px; font-size: 12px; color: #8a7558; }
-      #stageCtl { position: fixed; left: 50%; bottom: 36px; transform: translateX(-50%); display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; max-width: 92vw; z-index: 6; }
+      #hudNow, #hudNext, #hudCmd, #hudNote { position: fixed; pointer-events: none; z-index: 5; font-family: 'Trebuchet MS', 'Segoe UI', system-ui, sans-serif; color: #fff; transition: opacity .35s, transform .35s; }
+      #hudNow { left: 36px; bottom: 96px; display: flex; max-width: 46vw; filter: drop-shadow(0 6px 14px rgba(40,22,8,.35)); }
+      #hudNow .bar { width: 9px; background: #ffb347; border-radius: 5px 0 0 5px; }
+      #hudNow .body { padding: 12px 24px 14px 18px; background: rgba(48,30,16,.88); border-radius: 0 12px 12px 0; min-width: 260px; }
+      #hudNow .lbl { font-size: 14px; letter-spacing: .22em; text-transform: uppercase; color: #ffcf8a; font-weight: 700; }
+      #hudNow .nm { font-size: 44px; line-height: 1.05; font-weight: 800; text-transform: capitalize; margin-top: 2px; overflow-wrap: anywhere; }
+      #hudNow .by { font-size: 20px; color: #f0dcc0; margin-top: 4px; }
+      #hudNow.idle { opacity: 0; transform: translateX(-30px); }
+      #hudNext { right: 36px; top: 32px; text-align: right; max-width: 30vw; }
+      #hudNext .lbl { font-size: 14px; letter-spacing: .22em; text-transform: uppercase; color: #6b4a2a; font-weight: 700; margin-bottom: 6px; }
+      #hudNext .it { display: inline-block; clear: both; margin: 3px 0 0 auto; padding: 5px 14px; border-radius: 999px; background: rgba(48,30,16,.82); font-size: 20px; font-weight: 600; text-transform: capitalize; }
+      #hudNext .it i { font-style: normal; color: #ffcf8a; margin-left: 8px; font-weight: 400; font-size: 16px; }
+      #hudNext .more { font-size: 15px; color: #6b4a2a; margin-top: 6px; }
+      #hudNext div.row { display: block; }
+      #hudNext.empty { opacity: 0; }
+      #hudCmd { left: 0; right: 0; bottom: 26px; text-align: center; }
+      #hudCmd span { display: inline-block; padding: 10px 30px; border-radius: 999px; background: rgba(48,30,16,.88); font-size: 26px; font-weight: 700; letter-spacing: .02em; }
+      #hudCmd b { color: #ffb347; }
+      #hudNote { left: 0; right: 0; top: 30px; text-align: center; }
+      #hudNote span { display: inline-block; padding: 8px 22px; border-radius: 12px; background: rgba(48,30,16,.85); font-size: 20px; font-weight: 600; max-width: 60vw; }
+      #hudNote.off { opacity: 0; transform: translateY(-10px); }
+      #stageCtl { position: fixed; left: 50%; bottom: 8px; transform: translateX(-50%); display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; max-width: 92vw; z-index: 9; }
       #stageCtl input { padding: 9px 14px; border-radius: 999px; border: 1px solid #cdbb9c; background: rgba(255,250,240,.92); font: 14px system-ui; width: 220px; outline: none; }
-      #stageCtl button { padding: 8px 14px; border-radius: 999px; border: 1px solid #cdbb9c; background: rgba(255,250,240,.85); color: #5a4630; font: 13px system-ui; cursor: pointer; }
-      #stageCtl button:hover { background: #fff; }`;
+      #stageCtl button { padding: 8px 14px; border-radius: 999px; border: 1px solid #cdbb9c; background: rgba(255,250,240,.85); color: #5a4630; font: 13px system-ui; cursor: pointer; }`;
     document.head.appendChild(css);
-    this.hud = document.createElement('div'); this.hud.id = 'stageHud'; document.body.appendChild(this.hud);
-    if (clean) { document.getElementById('hint')?.remove(); return; }
+    const mk = (id) => { const d = document.createElement('div'); d.id = id; document.body.appendChild(d); return d; };
+    this.hudNow = mk('hudNow'); this.hudNext = mk('hudNext'); this.hudCmd = mk('hudCmd'); this.hudNote = mk('hudNote');
+    if (!dev) { document.getElementById('hint')?.remove(); return; }
     const ctl = document.createElement('div'); ctl.id = 'stageCtl';
     const input = document.createElement('input'); input.placeholder = 'Put something in the microwave…';
     const go = () => { const v = input.value.trim(); if (v) { this.submit(v, 'you'); input.value = ''; } };
@@ -160,14 +177,14 @@ class Stage {
     ctl.appendChild(input);
     for (const n of Object.keys(builders)) { const b = document.createElement('button'); b.textContent = n; b.onclick = () => this.enqueue(n, 'you'); ctl.appendChild(b); }
     const mq = document.createElement('button'); mq.textContent = '🔊'; mq.onclick = () => { this.sfx.unlock(); mq.textContent = mq.textContent === '🔊' ? '🔇' : '🔊'; this.sfx.setMuted(mq.textContent === '🔇'); };
-    const mu = document.createElement('button'); mu.textContent = this.sfx.musicOn ? '🎵' : '🎵̸'; mu.style.opacity = this.sfx.musicOn ? 1 : 0.4;
+    const mu = document.createElement('button'); mu.textContent = '🎵'; mu.style.opacity = this.sfx.musicOn ? 1 : 0.4;
     mu.onclick = () => { this.sfx.unlock(); this.sfx.setMusic(!this.sfx.musicOn); mu.style.opacity = this.sfx.musicOn ? 1 : 0.4; };
     ctl.appendChild(mq); ctl.appendChild(mu);
     document.body.appendChild(ctl);
-    document.getElementById('hint')?.remove();
   }
   // Viewer text goes to the AI server when one is connected (see client.js), else to the built-in test items.
   submit(text, by) { if (this.remote) this.remote(text, by); else this.enqueue(text, by); }
+  setCommand(prefix) { this.cmdText = prefix ? `Type <b>${esc(prefix)} &lt;item&gt;</b> in chat to microwave it` : 'Type an item in chat to microwave it'; this.refreshHud(); }
   /** short message under the HUD (status / rejections) that fades after `sec` */
   setNote(text, sec = 0) {
     this.note = text; this.refreshHud(); clearTimeout(this._noteT);
@@ -175,9 +192,14 @@ class Stage {
   }
   refreshHud() {
     const j = this.current;
-    this.hud.innerHTML = j
-      ? `<div class="lbl">${this.status || 'Now cooking'}</div><div class="nm">${esc(j.name)}</div><div class="by">requested by ${esc(j.by)}</div>${this.note ? `<div class="q">${esc(this.note)}</div>` : ''}${this.queue.length ? `<div class="q">Up next: ${this.queue.slice(0, 3).map((q) => esc(q.name)).join(', ')}${this.queue.length > 3 ? ` +${this.queue.length - 3}` : ''}</div>` : ''}`
-      : `<div class="lbl">Microwave</div><div class="nm">Waiting for an item</div>${this.hintText ? `<div class="by">${esc(this.hintText)}</div>` : ''}${this.queue.length ? `<div class="q">${this.queue.length} in queue</div>` : ''}${this.note ? `<div class="q">${esc(this.note)}</div>` : ''}`;
+    this.hudNow.className = j ? '' : 'idle';
+    if (j) this.hudNow.innerHTML = `<div class="bar"></div><div class="body"><div class="lbl">${esc(this.status || 'Now cooking')}</div><div class="nm">${esc(j.name)}</div><div class="by">requested by ${esc(j.by)}</div></div>`;
+    const q = this.queue;
+    this.hudNext.className = q.length ? '' : 'empty';
+    this.hudNext.innerHTML = q.length ? `<div class="lbl">Up next</div>${q.slice(0, 4).map((x) => `<div class="row"><span class="it">${esc(x.name)}<i>${esc(x.by)}</i></span></div>`).join('')}${q.length > 4 ? `<div class="more">+${q.length - 4} more</div>` : ''}` : '';
+    this.hudCmd.innerHTML = this.cmdText ? `<span>${this.cmdText}</span>` : '';
+    this.hudNote.className = this.note ? '' : 'off';
+    if (this.note) this.hudNote.innerHTML = `<span>${esc(this.note)}</span>`;
   }
 }
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));

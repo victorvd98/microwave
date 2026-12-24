@@ -6,7 +6,7 @@ const MAX_TURNS = Number(process.env.AGENT_MAX_TURNS || 8);
 const MAX_PREVIEWS = Number(process.env.AGENT_MAX_PREVIEWS || 5);
 const TAGS = new Set(['metal', 'foil', 'sealed_liquid', 'pressurized', 'explosive', 'flammable', 'meltable', 'popping', 'water_rich']);
 // Rough list prices, $ per million tokens [input, output]. Only used for the cost estimate in the log.
-const PRICE = { 'claude-opus-5-5': [4, 20], 'claude-sonnet-5-5': [2, 10], 'claude-haiku-5-5': [0.1, 0.5], 'gpt-6-luna': [0.2, 1.0], 'gpt-5.6-luna': [0.2, 1.2] };
+const PRICE = { 'claude-opus-5-5': [4, 20], 'claude-sonnet-5-5': [2, 10], 'claude-haiku-5-5': [0.1, 0.5], 'gpt-6-luna': [0.2, 1.0], 'gpt-5.6-luna': [0.2, 1.2], 'gpt-6.1-terra': [1.0, 5.0] };
 const price = () => PRICE[MODELS.agent];
 
 // ── adapters: step() → {calls:[{id,name,input}], text, ended, refusal}; addResults([{id,text,error,png}]); nudge(text); cost ──
@@ -48,6 +48,7 @@ function openaiAdapter(first) {
     async step() {
       const res = await oaCreate({ model: MODELS.agent, max_completion_tokens: 16000, reasoning_effort: EFFORT.agent, tools, messages });
       const u = res.usage || {}, p = price();
+      a.tin = (a.tin || 0) + (u.prompt_tokens || 0); a.tout = (a.tout || 0) + (u.completion_tokens || 0);
       if (p) a.cost += ((u.prompt_tokens || 0) * p[0] + (u.completion_tokens || 0) * p[1]) / 1e6;   // completion includes reasoning tokens
       const ch = res.choices?.[0], m = ch?.message || {};
       messages.push(m.tool_calls?.length ? { role: 'assistant', content: m.content ?? null, tool_calls: m.tool_calls } : { role: 'assistant', content: m.content ?? '' });
@@ -103,7 +104,7 @@ export async function buildItemCode(name, render, onStatus = () => {}) {
         results.push({ id: c.id, text: 'Accepted.' });
       } else results.push({ id: c.id, error: true, text: `Unknown tool ${c.name}` });
     }
-    if (submitted) return { ...submitted, cost: ad.cost };
+    if (submitted) return { ...submitted, cost: ad.cost, tokens: ad.tin != null ? `${ad.tin} in / ${ad.tout} out` : undefined };
     ad.addResults(results);
   }
   throw new Error('agent ran out of turns without a valid submission');
