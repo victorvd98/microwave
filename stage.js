@@ -160,7 +160,9 @@ class Stage {
     ctl.appendChild(input);
     for (const n of Object.keys(builders)) { const b = document.createElement('button'); b.textContent = n; b.onclick = () => this.enqueue(n, 'you'); ctl.appendChild(b); }
     const mq = document.createElement('button'); mq.textContent = '🔊'; mq.onclick = () => { this.sfx.unlock(); mq.textContent = mq.textContent === '🔊' ? '🔇' : '🔊'; this.sfx.setMuted(mq.textContent === '🔇'); };
-    ctl.appendChild(mq);
+    const mu = document.createElement('button'); mu.textContent = this.sfx.musicOn ? '🎵' : '🎵̸'; mu.style.opacity = this.sfx.musicOn ? 1 : 0.4;
+    mu.onclick = () => { this.sfx.unlock(); this.sfx.setMusic(!this.sfx.musicOn); mu.style.opacity = this.sfx.musicOn ? 1 : 0.4; };
+    ctl.appendChild(mq); ctl.appendChild(mu);
     document.body.appendChild(ctl);
     document.getElementById('hint')?.remove();
   }
