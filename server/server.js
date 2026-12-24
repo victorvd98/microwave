@@ -110,12 +110,12 @@ async function handle(rawName, by) {
 }
 
 /** Shared by POST /api/request and the YouTube chat poller. Applies sanitising, queue cap and per-user cooldown. */
-function accept(rawName, rawBy) {
+function accept(rawName, rawBy, { local = false } = {}) {
   const name = String(rawName ?? '').slice(0, 80), by = String(rawBy ?? 'chat').replace(/[^\w .\-@]/g, '').slice(0, 24).trim() || 'chat';
   if (!name.trim()) return { status: 400, body: { error: 'name required' } };
   if (pending >= MAX_PENDING) return { status: 429, body: { error: 'queue full' } };
   const now = Date.now(), last = lastByUser.get(by) || 0;
-  if (COOLDOWN_MS && now - last < COOLDOWN_MS) return { status: 429, body: { error: 'cooldown', retry_in_s: Math.ceil((COOLDOWN_MS - (now - last)) / 1000) } };
+  if (COOLDOWN_MS && !local && now - last < COOLDOWN_MS) return { status: 429, body: { error: 'cooldown', retry_in_s: Math.ceil((COOLDOWN_MS - (now - last)) / 1000) } };
   lastByUser.set(by, now); pending++;
   handle(name, by);
   return { status: 202, body: { status: 'accepted' } };
@@ -133,7 +133,7 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/request' && req.method === 'POST') {
     if (TOKEN && req.headers['x-token'] !== TOKEN) return json(res, 401, { error: 'bad token' });
     let d; try { d = JSON.parse(await body(req)); } catch { return json(res, 400, { error: 'bad json' }); }
-    const r = accept(d.name, d.by);
+    const r = accept(d.name, d.by, { local: true });   // typed on the page itself (?dev box): no viewer cooldown; chat readers below still get it
     return json(res, r.status, r.body);
   }
   if (req.method === 'GET') return serveStatic(req, res, url);
