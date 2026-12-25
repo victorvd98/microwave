@@ -20,8 +20,9 @@ class Stage {
     const { bedTop, bedW, bedD } = ctx;
     this.bed = new THREE.Group(); this.bed.position.set(0, bedTop, 0); ctx.scene.add(this.bed);
     // particles roam a little beyond the bed; shards stay on it. Their ceiling (y max) follows the platen during a crush.
-    const bounds = new THREE.Box3(new THREE.Vector3(-1.5, bedTop, -0.9), new THREE.Vector3(1.5, 3.2, 0.9));
-    const fragBounds = new THREE.Box3(new THREE.Vector3(-bedW / 2 + 0.05, bedTop, -bedD / 2 + 0.05), new THREE.Vector3(bedW / 2 - 0.05, 3.2, bedD / 2 - 0.05));
+    // the platen's underside is the ceiling; splashes may fly a little past the bed's front edge before they die
+    const bounds = new THREE.Box3(new THREE.Vector3(-bedW / 2 - 0.1, bedTop, -bedD / 2), new THREE.Vector3(bedW / 2 + 0.1, ctx.platRest, bedD / 2 + 0.35));
+    const fragBounds = new THREE.Box3(new THREE.Vector3(-bedW / 2 + 0.05, bedTop, -bedD / 2 + 0.05), new THREE.Vector3(bedW / 2 - 0.05, ctx.platRest, bedD / 2 - 0.05));
     this.fx = new Fx({ ...ctx, sfx: this.sfx, bounds, fragBounds, cx: 0, cy: bedTop + 0.4 });
     ctx.tickHooks.push((dt) => this.tick(dt));
     this.buildHud();
@@ -51,7 +52,7 @@ class Stage {
   }
 
   camTo(k, dur = 1.2) {
-    const f = this.ctx.camFx, from = { ...f }, to = k ? { az: 0.0, el: 0.1, dist: -3.4, tx: 0, ty: -0.62 } : { az: 0, el: 0, dist: 0, tx: 0, ty: 0 };
+    const f = this.ctx.camFx, from = { ...f }, to = k ? { az: 0.0, el: 0.11, dist: -1.15, tx: 0, ty: -0.38 } : { az: 0, el: 0, dist: 0, tx: 0, ty: 0 };
     return this.tween(dur, (p) => { const e = ease(p); for (const key of Object.keys(to)) f[key] = from[key] + (to[key] - from[key]) * e; });
   }
 
@@ -77,7 +78,7 @@ class Stage {
   reset() {
     this.fx.reset(); this.sfx.silence();
     this.bed.clear?.(); while (this.bed.children.length) this.bed.remove(this.bed.children[0]);
-    const c = this.ctx; c.setPlaten(c.platRest); c.setGauge(0); c.setBeacon(false); this.fx.c.bounds.max.y = 3.2; this.fx.c.fragBounds.max.y = 3.2; this.camTo(0, 0.6);
+    const c = this.ctx; c.setPlaten(c.platRest); c.setGauge(0); c.setBeacon(false); this.fx.c.bounds.max.y = c.platRest; this.fx.c.fragBounds.max.y = c.platRest; this.camTo(0, 0.6);
   }
 
   async run(job) {
@@ -85,7 +86,7 @@ class Stage {
     this.current = job; this.status = 'Preparing'; this.refreshHud();
     let built = job.object ? { object: job.object, tags: job.tags || [] } : (job.build ? await job.build() : resolveBuilder(job.name).build());
     if (!job.object && !job.build) job.name = job.name || 'item';
-    const it = prepareItem(built.object, { maxDim: 0.95, maxHeight: 0.66, maxDiag: 1.05, ...(built.limits || {}) });
+    const it = prepareItem(built.object, { maxDim: 1.3, maxHeight: 0.72, maxDiag: 1.45, ...(built.limits || {}) });
     const plan = planEffects(built.tags, built.hints);
 
     // 1 — camera in, item drops onto the bed
@@ -93,10 +94,16 @@ class Stage {
     this.camTo(1, 1.3); this.bed.add(it.anchor); it.anchor.visible = true;
     const fp = Math.max(it.size.x, it.size.z) * 1.5, sh = new THREE.Mesh(new THREE.PlaneGeometry(fp, fp), new THREE.MeshBasicMaterial({ map: this.shadowTex(), transparent: true, depthWrite: false }));
     sh.rotation.x = -Math.PI / 2; sh.position.y = 0.003; sh.renderOrder = 1; it.anchor.add(sh); it.shadow = sh;
-    it.anchor.rotation.y = 0.5; it.anchor.position.set(0, 1.0, 0);
-    await this.sleep(0.5);
-    await this.tween(0.5, (k) => { it.anchor.position.y = 1.0 * (1 - k * k); });
-    it.anchor.position.y = 0; sfx.thud(1.3); await this.sleep(0.6);
+    // tossed in low from the camera side: the platen hangs right above the bed, so nothing can drop from the top
+    const spin = Math.random() < 0.5 ? -1 : 1;
+    it.anchor.position.set(0.2, 0.05, 3.2); it.anchor.rotation.set(0, 0.5 + spin * 2.4, 0);
+    await this.sleep(0.4);
+    await this.tween(0.7, (k) => {
+      const e = 1 - (1 - k) * (1 - k);
+      it.anchor.position.set(0.2 * (1 - e), 0.05 * (1 - k) + 0.18 * 4 * k * (1 - k), 3.2 * (1 - e));
+      it.anchor.rotation.y = 0.5 + spin * 2.4 * (1 - e); it.anchor.rotation.x = 0.15 * Math.sin(k * Math.PI) * spin;
+    });
+    it.anchor.position.set(0, 0, 0); it.anchor.rotation.set(0, 0.5, 0); sfx.thud(1.3); await this.sleep(0.6);
 
     // 2 — the press does its thing
     this.status = 'Crushing'; this.refreshHud();

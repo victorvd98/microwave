@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <title>Hydraulic Press</title>
 <style>
-  html, body { margin: 0; height: 100%; background: #2c333b; overflow: hidden; font-family: system-ui, sans-serif; }
+  html, body { margin: 0; height: 100%; background: #141516; overflow: hidden; font-family: system-ui, sans-serif; }
   canvas { display: block; }
   html, body { cursor: none; user-select: none; }
   .dev, .dev body { cursor: auto; }
   #fx { position: fixed; inset: 0; pointer-events: none;
-    background: radial-gradient(ellipse at 50% 45%, rgba(0,0,0,0) 25%, rgba(10,14,20,0.5) 100%); }
+    background: radial-gradient(ellipse at 50% 45%, rgba(0,0,0,0) 25%, rgba(0,0,0,0.55) 100%); }
   #grain { position: fixed; inset: 0; pointer-events: none; opacity: 0.05; mix-blend-mode: multiply;
     background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='220' height='220'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1.2 -0.1'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>"); }
   #hint { position: fixed; bottom: 14px; left: 0; right: 0; text-align: center; color: #6b655c; font-size: 13px; pointer-events: none; }
@@ -31,144 +31,184 @@ renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 0.95;
+renderer.toneMappingExposure = 1.0;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 document.body.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x2c333b);
+scene.background = new THREE.Color(0x141516);
 const camera = new THREE.PerspectiveCamera(30, innerWidth / innerHeight, 0.1, 100);
 
 // ---------- lights ----------
 const pmrem = new THREE.PMREMGenerator(renderer);
 scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-scene.add(new THREE.HemisphereLight(0xe3ebf5, 0x4a4f56, 0.75));
-const sun = new THREE.DirectionalLight(0xfff0dc, 3.0);   // key light from upper left front
-sun.position.set(-4.5, 6.0, 4.5);
-sun.castShadow = true;
-sun.shadow.mapSize.set(4096, 4096);
-Object.assign(sun.shadow.camera, { left: -6, right: 6, top: 6, bottom: -6, near: 0.5, far: 22 });
-sun.shadow.radius = 11;
-sun.shadow.bias = -0.0003;
-sun.shadow.normalBias = 0.02;
-scene.add(sun);
-const fill = new THREE.DirectionalLight(0xbcd2f0, 0.5);  // cool bounce from the right
-fill.position.set(4, 1.5, 3);
-scene.add(fill);
+scene.add(new THREE.HemisphereLight(0xdfe4ea, 0x161719, 0.3));
+const key = new THREE.DirectionalLight(0xfff4e8, 2.4);   // soft key from above, slightly in front
+key.position.set(1.0, 8, 5.5); key.target.position.set(0, 1.6, 0); scene.add(key.target);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+Object.assign(key.shadow.camera, { left: -4.5, right: 4.5, top: 4.5, bottom: -4.5, near: 1, far: 20 });
+key.shadow.radius = 6; key.shadow.bias = -0.0004; key.shadow.normalBias = 0.02;
+scene.add(key);
+{ const bounce = new THREE.DirectionalLight(0xcfd3d8, 0.7); bounce.position.set(0, -3, 2.5); scene.add(bounce); }   // light thrown back up off the bed: keeps the platen's underside from going pitch black
+for (const sx of [-1, 1]) { const rim = new THREE.DirectionalLight(0xd6deea, 0.45); rim.position.set(sx * 6, 3, 2.5); scene.add(rim); }   // side lights to catch the frame edges
 
-// ---------- workshop ----------
-function concreteTexture() {
-  const c = document.createElement('canvas'); c.width = c.height = 512;
-  const g = c.getContext('2d');
-  g.fillStyle = '#808080'; g.fillRect(0, 0, 512, 512);
-  for (let i = 0; i < 12000; i++) {
-    const v = 100 + Math.random() * 70;
-    g.fillStyle = `rgba(${v},${v},${v},0.2)`;
-    g.beginPath(); g.arc(Math.random() * 512, Math.random() * 512, 0.6 + Math.random() * 9, 0, 7); g.fill();
+// ---------- procedural worn steel ----------
+// One seeded painter draws the colour map and a matching roughness map (bright scratches = polished = smoother,
+// rust = rougher). Everything tiles seamlessly; boxes get box-projected UVs so scratches keep a constant size.
+function rng(seed) { let s = (seed * 2654435761) >>> 0 || 1; return () => (s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296; }
+function wrapDraw(size, x, y, r, fn) { for (const ox of [0, -size, size]) for (const oy of [0, -size, size]) { if ((ox && Math.abs(x + ox - size / 2) > size / 2 + r) || (oy && Math.abs(y + oy - size / 2) > size / 2 + r)) continue; fn(x + ox, y + oy); } }
+function wornSteel({ size = 1024, tone = [118, 120, 124], rust = 0.5, scratches = 1, polish = 0, seed = 1 } = {}) {
+  const paint = (col) => {
+    const r = rng(seed), c = document.createElement('canvas'); c.width = c.height = size; const g = c.getContext('2d');
+    const rough0 = Math.round(165 - polish * 75);
+    g.fillStyle = col ? `rgb(${tone.join(',')})` : `rgb(${rough0},${rough0},${rough0})`; g.fillRect(0, 0, size, size);
+    for (let i = 0; i < 240; i++) {   // large soft mottling
+      const x = r() * size, y = r() * size, rad = size * (0.03 + r() * 0.12), dark = r() < 0.55, a = 0.04 + r() * 0.08;
+      wrapDraw(size, x, y, rad, (px, py) => { const gr = g.createRadialGradient(px, py, 0, px, py, rad); const v = dark ? '0,0,0' : '255,255,255'; gr.addColorStop(0, `rgba(${v},${col ? a : a * 0.8})`); gr.addColorStop(1, `rgba(${v},0)`); g.fillStyle = gr; g.fillRect(px - rad, py - rad, rad * 2, rad * 2); });
+    }
+    const img = g.getImageData(0, 0, size, size), d = img.data;   // fine grain
+    for (let i = 0; i < d.length; i += 4) { const n = (r() - 0.5) * (col ? 16 : 26); d[i] += n; d[i + 1] += n; d[i + 2] += n; }
+    g.putImageData(img, 0, 0);
+    const N = Math.round(2000 * scratches);   // scratches, mostly near-horizontal like handling marks
+    for (let i = 0; i < N; i++) {
+      const x = r() * size, y = r() * size, len = size * (0.004 + r() * r() * 0.07), ang = r() < 0.7 ? (r() - 0.5) * 0.7 : r() * Math.PI, light = r() < 0.62, a = 0.05 + r() * 0.22, w = 0.4 + r() * 1.3, bend = (r() - 0.5) * len * 0.3;
+      g.strokeStyle = col ? (light ? `rgba(235,236,238,${a})` : `rgba(18,18,20,${a})`) : (light ? `rgba(20,20,20,${a})` : `rgba(235,235,235,${a * 0.5})`);
+      g.lineWidth = w;
+      wrapDraw(size, x, y, len, (px, py) => { g.beginPath(); g.moveTo(px, py); g.quadraticCurveTo(px + Math.cos(ang) * len / 2 - Math.sin(ang) * bend, py + Math.sin(ang) * len / 2 + Math.cos(ang) * bend, px + Math.cos(ang) * len, py + Math.sin(ang) * len); g.stroke(); });
+    }
+    const clusters = Math.round(60 * rust);   // rust spots and pits, in clusters
+    for (let i = 0; i < clusters; i++) {
+      const cx = r() * size, cy = r() * size, cr = size * (0.01 + r() * 0.05), n = 8 + Math.floor(r() * 40);
+      for (let k = 0; k < n; k++) {
+        const a = r() * 6.283, dd = Math.pow(r(), 1.6) * cr, x = cx + Math.cos(a) * dd, y = cy + Math.sin(a) * dd, rad = 1.5 + r() * r() * 14, al = 0.12 + r() * 0.45, pit = r() < 0.2;
+        const al2 = al * (pit ? 0.8 : 0.45), rc = pit ? '30,24,20' : `${72 + r() * 30 | 0},${44 + r() * 16 | 0},${26 + r() * 10 | 0}`;
+        wrapDraw(size, x, y, rad, (px, py) => {
+          if (!col) { g.fillStyle = `rgba(255,255,255,${al2})`; g.beginPath(); g.arc(px, py, rad, 0, 6.283); g.fill(); return; }
+          const gr = g.createRadialGradient(px, py, 0, px, py, rad); gr.addColorStop(0, `rgba(${rc},${al2})`); gr.addColorStop(1, `rgba(${rc},0)`);
+          g.fillStyle = gr; g.fillRect(px - rad, py - rad, rad * 2, rad * 2);
+        });
+      }
+    }
+    for (let i = 0; i < 70 * rust; i++) {   // grime run-off streaks
+      const x = r() * size, y = r() * size, len = size * (0.05 + r() * 0.25), w = 2 + r() * 10, a = 0.03 + r() * 0.06;
+      wrapDraw(size, x, y + len / 2, len, (px, py) => { const gr = g.createLinearGradient(px, py - len / 2, px, py + len / 2); gr.addColorStop(0, `rgba(${col ? '40,32,26' : '255,255,255'},${a})`); gr.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = gr; g.fillRect(px - w / 2, py - len / 2, w, len); });
+    }
+    const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8; if (col) t.colorSpace = THREE.SRGBColorSpace; return t;
+  };
+  return { map: paint(true), rough: paint(false) };
+}
+function steelMat(opts, { metal = 0.85, bump = 0.5 } = {}) {
+  const t = wornSteel(opts);
+  return new THREE.MeshStandardMaterial({ color: 0xffffff, map: t.map, roughnessMap: t.rough, roughness: 1, metalness: metal, bumpMap: t.map, bumpScale: bump });
+}
+/** same material with its textures repeated ru x rv times (for cylinders, whose UVs wrap once around) */
+function tiled(mat, ru, rv) {
+  const m = mat.clone();
+  for (const k of ['map', 'roughnessMap', 'bumpMap']) if (m[k]) { m[k] = m[k].clone(); m[k].repeat.set(ru, rv); m[k].needsUpdate = true; }
+  return m;
+}
+/** box-project UVs from the geometry's own coordinates, s = texture tiles per world unit */
+function boxUV(geo, s = 0.45) {
+  const p = geo.attributes.position, n = geo.attributes.normal, uv = geo.attributes.uv;
+  for (let i = 0; i < p.count; i++) {
+    const ax = Math.abs(n.getX(i)), ay = Math.abs(n.getY(i)), az = Math.abs(n.getZ(i));
+    let u, v; if (ax >= ay && ax >= az) { u = p.getZ(i); v = p.getY(i); } else if (ay >= az) { u = p.getX(i); v = p.getZ(i); } else { u = p.getX(i); v = p.getY(i); }
+    uv.setXY(i, u * s + 0.37, v * s + 0.61);
   }
-  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(6, 3); return t;
+  uv.needsUpdate = true; return geo;
 }
-function hazardTexture(rep = 6) {
-  const c = document.createElement('canvas'); c.width = 256; c.height = 64;
-  const g = c.getContext('2d');
-  g.fillStyle = '#f2b705'; g.fillRect(0, 0, 256, 64);
-  g.fillStyle = '#17191c';
-  for (let x = -64; x < 320; x += 64) { g.beginPath(); g.moveTo(x, 64); g.lineTo(x + 32, 64); g.lineTo(x + 32 + 64, 0); g.lineTo(x + 64, 0); g.fill(); }
-  const t = new THREE.CanvasTexture(c); t.wrapS = THREE.RepeatWrapping; t.repeat.set(rep, 1); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t;
+function hazardTexture() {
+  const size = 256, c = document.createElement('canvas'); c.width = c.height = size; const g = c.getContext('2d'), r = rng(41);
+  g.fillStyle = '#e2ac10'; g.fillRect(0, 0, size, size);
+  g.fillStyle = '#141414';
+  for (let o = -2 * size; o < 2 * size; o += 128) { g.beginPath(); g.moveTo(o, 0); g.lineTo(o + 64, 0); g.lineTo(o + 64 + size, size); g.lineTo(o + size, size); g.fill(); }
+  for (let i = 0; i < 500; i++) {   // wear: scratches, chips down to the steel, grime
+    const x = r() * size, y = r() * size, len = 3 + r() * 30, ang = (r() - 0.5) * 0.8, a = 0.1 + r() * 0.35;
+    g.strokeStyle = r() < 0.6 ? `rgba(200,200,195,${a})` : `rgba(10,10,10,${a})`; g.lineWidth = 0.5 + r();
+    wrapDraw(size, x, y, len, (px, py) => { g.beginPath(); g.moveTo(px, py); g.lineTo(px + Math.cos(ang) * len, py + Math.sin(ang) * len); g.stroke(); });
+  }
+  for (let i = 0; i < 90; i++) { const x = r() * size, y = r() * size, rad = 0.6 + r() * r() * 5; g.fillStyle = `rgba(${120 + r() * 30 | 0},${118 + r() * 20 | 0},${112 + r() * 10 | 0},${0.5 + r() * 0.5})`; wrapDraw(size, x, y, rad, (px, py) => { g.beginPath(); g.arc(px, py, rad, 0, 6.283); g.fill(); }); }
+  for (let i = 0; i < 40; i++) { const x = r() * size, y = r() * size, rad = 8 + r() * 30; wrapDraw(size, x, y, rad, (px, py) => { const gr = g.createRadialGradient(px, py, 0, px, py, rad); gr.addColorStop(0, `rgba(40,30,20,${0.08 + r() * 0.1})`); gr.addColorStop(1, 'rgba(40,30,20,0)'); g.fillStyle = gr; g.fillRect(px - rad, py - rad, rad * 2, rad * 2); }); }
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t;
 }
-const conc = concreteTexture();
-const floor = new THREE.Mesh(new THREE.PlaneGeometry(30, 16), new THREE.MeshStandardMaterial({ color: 0x8e9296, roughness: 0.95, bumpMap: conc, bumpScale: 1.6 }));
-floor.rotation.x = -Math.PI / 2; floor.position.z = 2; floor.receiveShadow = true; scene.add(floor);
-const wall = new THREE.Mesh(new THREE.PlaneGeometry(30, 12), new THREE.MeshStandardMaterial({ color: 0x56626f, roughness: 0.9, bumpMap: conc, bumpScale: 1.1 }));
-wall.position.set(0, 5, -2.4); wall.receiveShadow = true; scene.add(wall);
-{ const band = new THREE.Mesh(new THREE.PlaneGeometry(30, 0.28), new THREE.MeshStandardMaterial({ map: hazardTexture(60), roughness: 0.7 })); band.position.set(0, 0.5, -2.39); scene.add(band); }
+function machinedFace() {   // the platen's underside: fine concentric turning marks
+  const size = 1024, c = document.createElement('canvas'); c.width = c.height = size; const g = c.getContext('2d'), r = rng(77);
+  g.fillStyle = 'rgb(128,130,134)'; g.fillRect(0, 0, size, size);
+  for (let rad = 4; rad < size / 2; rad += 1.5 + r() * 2) { const v = 105 + r() * 55 | 0; g.strokeStyle = `rgba(${v},${v + 1},${v + 4},${0.25 + r() * 0.4})`; g.lineWidth = 0.7 + r(); g.beginPath(); g.arc(size / 2, size / 2, rad, 0, 6.283); g.stroke(); }
+  for (let i = 0; i < 500; i++) { const x = r() * size, y = r() * size, len = 4 + r() * r() * 70, ang = r() * 6.28; g.strokeStyle = r() < 0.6 ? `rgba(230,230,232,${0.06 + r() * 0.2})` : `rgba(25,25,25,${0.06 + r() * 0.2})`; g.lineWidth = 0.5 + r(); g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len); g.stroke(); }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t;
+}
 
 // ---------- materials ----------
-const paintBlue = new THREE.MeshPhysicalMaterial({ color: 0x24508f, roughness: 0.42, metalness: 0.1, clearcoat: 0.55, clearcoatRoughness: 0.3 });
-const paintYellow = new THREE.MeshPhysicalMaterial({ color: 0xf0b400, roughness: 0.42, metalness: 0.05, clearcoat: 0.55, clearcoatRoughness: 0.3 });
-const paintRed = new THREE.MeshPhysicalMaterial({ color: 0xc8261e, roughness: 0.35, clearcoat: 0.7 });
-const chrome = new THREE.MeshStandardMaterial({ color: 0xeef1f5, metalness: 0.9, roughness: 0.2 });
-const darkSteel = new THREE.MeshStandardMaterial({ color: 0x3d4249, metalness: 0.85, roughness: 0.42 });
-const platenMat = new THREE.MeshStandardMaterial({ color: 0xb9c0c9, metalness: 0.65, roughness: 0.34 });
-const rubber = new THREE.MeshStandardMaterial({ color: 0x15171a, roughness: 0.6 });
+const frameMat = steelMat({ tone: [78, 80, 84], rust: 0.7, scratches: 1.4, seed: 3 }, { metal: 0.8, bump: 0.7 });
+const darkMat = steelMat({ tone: [58, 60, 64], rust: 0.7, scratches: 0.9, seed: 5 }, { metal: 0.75, bump: 0.6 });
+const bedMat = steelMat({ tone: [120, 122, 126], rust: 0.55, scratches: 1.4, seed: 7 }, { metal: 0.85, bump: 0.5 });
+const platenMat = steelMat({ tone: [126, 128, 132], rust: 0.45, scratches: 1.2, seed: 11 }, { metal: 0.88, bump: 0.5 });
+const rodMat = steelMat({ tone: [150, 153, 158], rust: 0.12, scratches: 0.7, polish: 1, seed: 13 }, { metal: 0.95, bump: 0.25 });
+const hazardMat = new THREE.MeshStandardMaterial({ map: hazardTexture(), roughness: 0.6, metalness: 0.15 });
+const faceMat = new THREE.MeshStandardMaterial({ map: machinedFace(), roughness: 0.38, metalness: 0.9 });
+const boltMat = steelMat({ tone: [84, 86, 90], rust: 1.4, scratches: 0.6, seed: 19 }, { metal: 0.8, bump: 0.3 });
 
-// ---------- helpers ----------
-function textTexture(text, size = 64, color = '#222', font = 'sans-serif', spacing = 4) {
-  const c = document.createElement('canvas'); c.width = 512; c.height = 128;
-  const g = c.getContext('2d');
-  g.fillStyle = color; g.font = `bold ${size}px ${font}`; g.textAlign = 'center'; g.textBaseline = 'middle';
-  if ('letterSpacing' in g) g.letterSpacing = spacing + 'px';
-  g.fillText(text, 256, 64);
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t;
+// ---------- workshop: near-black wall and floor ----------
+{
+  const wallTex = wornSteel({ size: 512, tone: [40, 41, 44], rust: 0.2, scratches: 0.15, seed: 23 });
+  wallTex.map.repeat.set(6, 3);
+  const wall = new THREE.Mesh(new THREE.PlaneGeometry(30, 15), new THREE.MeshStandardMaterial({ map: wallTex.map, color: 0x34363a, roughness: 0.95, metalness: 0 }));
+  wall.position.set(0, 6, -3.0); wall.receiveShadow = true; scene.add(wall);
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(30, 12), new THREE.MeshStandardMaterial({ color: 0x1d1e20, roughness: 0.9 }));
+  floor.rotation.x = -Math.PI / 2; floor.position.z = 3; floor.receiveShadow = true; scene.add(floor);
 }
 
 // ---------- hydraulic press ----------
 const press = new THREE.Group(); scene.add(press);
-const rb = (w, h, d, mat, x, y, z, r = 0.03, parent = press) => {
-  const m = new THREE.Mesh(new RoundedBoxGeometry(w, h, d, 4, Math.min(r, Math.min(w, h, d) / 2 - 0.001)), mat);
+const box = (w, h, d, mat, x, y, z, r = 0.03, parent = press) => {
+  const m = new THREE.Mesh(boxUV(new RoundedBoxGeometry(w, h, d, 3, Math.min(r, Math.min(w, h, d) / 2 - 0.001))), mat);
   m.position.set(x, y, z); m.castShadow = m.receiveShadow = true; parent.add(m); return m;
 };
-const cyl = (r, h, mat, x, y, z, parent = press, seg = 56) => {
-  const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, seg), mat);
+const tube = (rTop, rBot, h, mat, x, y, z, parent = press, { seg = 96, open = false, tile = 0.45 } = {}) => {
+  const r = Math.max(rTop, rBot), m = new THREE.Mesh(new THREE.CylinderGeometry(rTop, rBot, h, seg, 1, open), tile ? tiled(mat, Math.max(1, Math.round(2 * Math.PI * r * tile)), Math.max(0.05, h * tile)) : mat);
   m.position.set(x, y, z); m.castShadow = m.receiveShadow = true; parent.add(m); return m;
 };
-const bedTop = 0.38, platRest = 1.15;
-// frame
-rb(3.3, 0.3, 1.7, paintBlue, 0, 0.15, 0, 0.05);                                  // base slab
-rb(2.0, 0.08, 1.1, platenMat, 0, 0.34, 0, 0.02);                                  // bed plate (items sit on this)
-for (const sx of [-1, 1]) for (const sz of [-1, 1]) cyl(0.035, 0.02, chrome, sx * 0.9, 0.39, sz * 0.48, press, 20);
-for (const sx of [-1, 1]) { cyl(0.1, 1.55, chrome, sx * 1.3, 1.075, 0); cyl(0.17, 0.1, darkSteel, sx * 1.3, 0.35, 0); }   // guide columns
-rb(3.1, 0.42, 1.25, paintBlue, 0, 2.06, 0, 0.05);                                 // crown
-cyl(0.42, 0.75, paintYellow, 0, 2.645, 0);                                        // hydraulic cylinder
-cyl(0.46, 0.1, darkSteel, 0, 3.07, 0); cyl(0.46, 0.1, darkSteel, 0, 2.3, 0);
-cyl(0.24, 0.08, darkSteel, 0, 1.81, 0);                                           // ram collar under the crown
-// the moving carriage (platen + beam + ram); its local origin is the underside of the platen
-const plat = new THREE.Group(); plat.position.y = platRest; press.add(plat);
-rb(1.5, 0.2, 0.95, platenMat, 0, 0.1, 0, 0.025, plat);                            // platen
-{ const strip = new THREE.Mesh(new THREE.PlaneGeometry(1.46, 0.1), new THREE.MeshStandardMaterial({ map: hazardTexture(5), roughness: 0.6 })); strip.position.set(0, 0.1, 0.4765); plat.add(strip); }
-rb(0.7, 0.12, 0.6, darkSteel, 0, 0.26, 0, 0.02, plat);
-rb(2.6, 0.28, 0.5, paintYellow, 0, 0.46, 0, 0.04, plat);                          // beam
-for (const sx of [-1, 1]) cyl(0.17, 0.52, darkSteel, sx * 1.3, 0.58, 0, plat);    // sleeves riding the columns
-cyl(0.17, 1.2, chrome, 0, 1.2, 0, plat);                                          // ram rod
-// pump + hoses + control box
-rb(0.9, 0.7, 0.8, paintYellow, 2.4, 0.35, 0.1, 0.05);
-rb(0.78, 0.05, 0.68, darkSteel, 2.4, 0.72, 0.1, 0.02);
-cyl(0.22, 0.5, darkSteel, 2.4, 0.97, 0.1);
-{ const hose = (pts, r = 0.034) => { const m = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.map((p) => new THREE.Vector3(...p))), 60, r, 12), rubber); m.castShadow = true; press.add(m); };
-  hose([[2.3, 1.2, 0.1], [2.1, 1.9, 0.25], [1.6, 2.5, 0.3], [0.9, 2.95, 0.22], [0.42, 2.9, 0.12]]);
-  hose([[2.5, 1.2, 0.1], [2.45, 2.0, -0.2], [1.7, 2.7, -0.25], [0.9, 3.05, -0.15], [0.4, 3.0, -0.08]], 0.03); }
-rb(0.46, 0.9, 0.36, darkSteel, -2.35, 0.45, 0.35, 0.04);
-cyl(0.1, 0.06, paintRed, -2.35, 0.93, 0.35, press, 32);
-{ const lab = new THREE.Mesh(new THREE.PlaneGeometry(0.4, 0.1), new THREE.MeshBasicMaterial({ map: textTexture('PRESS', 70, '#f2f2f2', 'sans-serif', 4), transparent: true })); lab.position.set(-2.35, 0.6, 0.531); press.add(lab); }
-{ const strip = new THREE.Mesh(new THREE.PlaneGeometry(3.3, 0.1), new THREE.MeshStandardMaterial({ map: hazardTexture(14), roughness: 0.6 })); strip.position.set(0, 0.15, 0.851); press.add(strip); }
-// pressure gauge on the crown
-const gaugeFace = (() => {
-  const c = document.createElement('canvas'); c.width = c.height = 256; const g = c.getContext('2d');
-  g.fillStyle = '#f4f1e8'; g.beginPath(); g.arc(128, 128, 124, 0, 7); g.fill();
-  g.strokeStyle = '#1a1a1a'; g.fillStyle = '#1a1a1a'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = 'bold 18px sans-serif';
-  for (let i = 0; i <= 10; i++) { const a = (135 + i * 27) * Math.PI / 180, big = i % 2 === 0; g.lineWidth = big ? 4 : 2; g.beginPath(); g.moveTo(128 + Math.cos(a) * 100, 128 + Math.sin(a) * 100); g.lineTo(128 + Math.cos(a) * (big ? 80 : 88), 128 + Math.sin(a) * (big ? 80 : 88)); g.stroke(); if (big) g.fillText(String(i * 50), 128 + Math.cos(a) * 64, 128 + Math.sin(a) * 64); }
-  g.strokeStyle = '#c8261e'; g.lineWidth = 8; g.beginPath(); g.arc(128, 128, 108, (135 + 8 * 27) * Math.PI / 180, (135 + 10 * 27) * Math.PI / 180); g.stroke();
-  g.fillStyle = '#444'; g.font = 'bold 22px sans-serif'; g.fillText('BAR', 128, 178);
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t;
-})();
-{
-  const g = new THREE.Group(); g.position.set(1.15, 2.06, 0.625); press.add(g);
-  const body = cyl(0.21, 0.07, chrome, 0, 0, 0, g, 48); body.rotation.x = Math.PI / 2; body.position.z = 0.0;
-  const face = new THREE.Mesh(new THREE.CircleGeometry(0.185, 48), new THREE.MeshBasicMaterial({ map: gaugeFace })); face.position.z = 0.037; g.add(face);
-  var needle = new THREE.Group(); needle.position.z = 0.045; g.add(needle);
-  const blade = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.15, 0.004), new THREE.MeshBasicMaterial({ color: 0xc8261e })); blade.position.y = 0.05; needle.add(blade);
-  const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.01, 16), new THREE.MeshBasicMaterial({ color: 0x222222 })); hub.rotation.x = Math.PI / 2; needle.add(hub);
+const bedTop = 1.0, platRest = bedTop + 1.0, bedW = 4.2, bedD = 1.7, platR = 1.1, platH = 0.5;
+const postX = 2.65;                         // column centres; their inner faces sit just past the bed's ends
+const cylY = platRest + platH + 0.36;       // underside of the fixed cylinder (hazard collar)
+// frame: two heavy columns, a crossbeam, bolted plates at the feet
+for (const sx of [-1, 1]) {
+  box(0.6, 5.6, 0.75, frameMat, sx * postX, 2.8, 0, 0.025);
+  box(0.46, 0.62, 0.05, frameMat, sx * (postX - 0.02), 0.74, 0.4, 0.012);
+  for (const bx of [-0.15, 0.11]) for (const by of [0.56, 0.92]) {
+    const b = tube(0.048, 0.048, 0.035, boltMat, sx * (postX + bx), by, 0.44, press, { seg: 6, tile: 0 }); b.rotation.x = Math.PI / 2; b.rotation.y = 0.3 + bx * by * 7;
+    const w = tube(0.064, 0.064, 0.01, boltMat, sx * (postX + bx), by, 0.428, press, { seg: 24, tile: 0 }); w.rotation.x = Math.PI / 2;
+  }
 }
-// amber warning beacon on top
-const beaconMat = new THREE.MeshStandardMaterial({ color: 0x5a3a00, emissive: 0xffa000, emissiveIntensity: 0, roughness: 0.3 });
-{ cyl(0.11, 0.05, darkSteel, -1.2, 2.3, 0); const b = new THREE.Mesh(new THREE.SphereGeometry(0.1, 24, 16, 0, Math.PI * 2, 0, Math.PI / 2), beaconMat); b.position.set(-1.2, 2.275, 0); press.add(b); }
-const beaconLight = new THREE.PointLight(0xffa020, 0, 3, 1.6); beaconLight.position.set(-1.2, 2.6, 0.2); scene.add(beaconLight);
-let gaugeTarget = 0, gaugeVal = 0, beaconOn = false, beaconT = 0;
+box(2 * postX + 0.4, 0.8, 0.9, darkMat, 0, cylY + 1.05, -0.6, 0.03);
+// bed: a thick steel block on a darker pedestal
+box(bedW, 0.42, bedD, bedMat, 0, bedTop - 0.21, 0, 0.04);
+box(bedW - 0.3, bedTop - 0.42, bedD - 0.2, darkMat, 0, (bedTop - 0.42) / 2, 0, 0.02);
+// fixed cylinder: hazard-striped collar under a big housing
+tube(0.62, 0.62, 0.07, platenMat, 0, cylY + 0.035, 0);
+{ const band = tube(0.6, 0.6, 0.46, hazardMat, 0, cylY + 0.07 + 0.23, 0, press, { tile: 0, open: true }); band.material = hazardMat.clone(); band.material.map = hazardMat.map.clone(); band.material.map.repeat.set(4, 0.49); band.material.map.needsUpdate = true; }
+tube(0.62, 0.62, 0.07, platenMat, 0, cylY + 0.53 + 0.035, 0);
+tube(0.71, 0.71, 0.06, platenMat, 0, cylY + 0.6 + 0.03, 0);
+tube(0.69, 0.69, 1.6, platenMat, 0, cylY + 0.66 + 0.8, 0);
+// moving ram: round platen + piston rod (local origin = underside of the platen)
+const ram = new THREE.Group(); ram.position.y = platRest; press.add(ram);
+{
+  const H = platH, ch = 0.035;
+  tube(platR, platR, H - 2 * ch, platenMat, 0, H / 2, 0, ram, { open: true });
+  tube(platR, platR - ch, ch, platenMat, 0, ch / 2, 0, ram, { open: true });
+  tube(platR - ch, platR, ch, platenMat, 0, H - ch / 2, 0, ram, { open: true });
+  const bottom = new THREE.Mesh(new THREE.CircleGeometry(platR - ch, 96), faceMat); bottom.rotation.x = Math.PI / 2; bottom.receiveShadow = true; ram.add(bottom);
+  const top = new THREE.Mesh(new THREE.CircleGeometry(platR - ch, 96), tiled(platenMat, 1, 1)); top.rotation.x = -Math.PI / 2; top.position.y = H; ram.add(top);
+  tube(0.42, 0.42, 3.0, rodMat, 0, H + 1.5, 0, ram);
+  const groove = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.007, 8, 96), darkMat); groove.rotation.x = Math.PI / 2; groove.position.y = H + 0.2; ram.add(groove);
+}
 
 // ---------- camera ----------
 const DEV = new URLSearchParams(location.search).has('dev');   // stream view (default) ignores the mouse completely
-let az = -0.1, el = 0.08, dist = 9.0;
-const target = new THREE.Vector3(0, 1.55, 0);
+let az = 0, el = -0.1, dist = 6.2;   // straight-on close-up: columns at the frame edges, eye just above the bed
+const target = new THREE.Vector3(0, 2.02, 0);
 let mx = 0, my = 0, pxs = 0, pys = 0;
 if (DEV) addEventListener('pointermove', (e) => { mx = e.clientX / innerWidth - 0.5; my = e.clientY / innerHeight - 0.5; });
 function updateCamera() {
@@ -187,11 +227,11 @@ renderer.domElement.addEventListener('pointerdown', (e) => { drag = true; lx = e
 renderer.domElement.addEventListener('pointermove', (e) => {
   if (!drag) return;
   az = THREE.MathUtils.clamp(az - (e.clientX - lx) * 0.006, -1.3, 1.3);
-  el = THREE.MathUtils.clamp(el + (e.clientY - ly) * 0.005, -0.05, 0.9);
+  el = THREE.MathUtils.clamp(el + (e.clientY - ly) * 0.005, -0.3, 0.9);
   lx = e.clientX; ly = e.clientY;
 });
 renderer.domElement.addEventListener('pointerup', () => { drag = false; });
-renderer.domElement.addEventListener('wheel', (e) => { dist = THREE.MathUtils.clamp(dist + e.deltaY * 0.006, 4, 16); e.preventDefault(); }, { passive: false });
+renderer.domElement.addEventListener('wheel', (e) => { dist = THREE.MathUtils.clamp(dist + e.deltaY * 0.006, 3, 16); e.preventDefault(); }, { passive: false });
 }
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
@@ -204,26 +244,22 @@ function fit() { // keep the press fully visible on narrow screens
 }
 fit();
 
-scene.traverse(o => { const m = o.material; if (m && m.isMeshStandardMaterial) m.envMapIntensity = m.metalness > 0.5 ? 2.4 : (m.isMeshPhysicalMaterial ? 0.55 : 0.35); });
+scene.traverse(o => { const m = o.material; if (m && m.isMeshStandardMaterial) m.envMapIntensity = m.metalness > 0.5 ? 1.0 : 0.3; });
 
 // ---------- stage hooks (used by stage.js) ----------
 const camFx = { az: 0, el: 0, dist: 0, tx: 0, ty: 0, jx: 0, jy: 0 };
 const tickHooks = [];
 const stageCtx = {
   THREE, scene, camera, renderer, camFx, tickHooks, locked: false,
-  bedTop, platRest, bedW: 2.0, bedD: 1.1, platW: 1.5, platD: 0.95,
-  setPlaten: (y) => { plat.position.y = y; }, getPlaten: () => plat.position.y,
-  setGauge: (v) => { gaugeTarget = v; }, setBeacon: (on) => { beaconOn = on; },
+  bedTop, platRest, bedW, bedD, platR,
+  setPlaten: (y) => { ram.position.y = y; }, getPlaten: () => ram.position.y,
+  setGauge: () => {}, setBeacon: () => {},
 };
 import('./stage.js').then((m) => { m.initStage(stageCtx); import('./client.js').catch((e) => console.warn('ai client unavailable', e)); }).catch((e) => console.error('stage failed', e));
 
 // ---------- loop ----------
 const clock = new THREE.Clock();
 function step(dt) {
-  gaugeVal += (gaugeTarget - gaugeVal) * (1 - Math.exp(-dt * 5));
-  needle.rotation.z = THREE.MathUtils.lerp(2.36, -2.36, Math.min(1, gaugeVal) + (gaugeVal > 0.97 ? Math.sin(performance.now() / 30) * 0.015 : 0));
-  beaconT += dt; const bi = beaconOn ? 1.6 + Math.sin(beaconT * 9) * 1.4 : 0;
-  beaconMat.emissiveIntensity = bi; beaconLight.intensity = beaconOn ? 4 + Math.sin(beaconT * 9) * 3.5 : 0;
   for (const h of tickHooks) h(dt);
   updateCamera();
 }

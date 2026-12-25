@@ -213,7 +213,7 @@ export class Fx {
     const P = c.scene;
     this.soft = new Particles(P, { max: 900, soft: true, drag: 0.6, bounds: c.bounds, restitution: 0 });
     this.glow = new Particles(P, { max: 1600, soft: true, blending: THREE.AdditiveBlending, drag: 0.2, bounds: c.bounds, restitution: 0.35 });
-    this.hard = new Particles(P, { max: 800, soft: false, drag: 0.05, bounds: c.bounds, stick: true, hold: true, onHit: (p, n, col) => { if (n.y > 0.5 && Math.abs(p.x) < 0.98 && Math.abs(p.z) < 0.54) this.addDecal(p, n, col); } });   // splats only stick to the bed plate
+    this.hard = new Particles(P, { max: 800, soft: false, drag: 0.05, bounds: c.bounds, stick: true, hold: true, onHit: (p, n, col) => { if (n.y > 0.5 && Math.abs(p.x) < (c.bedW ?? 2) / 2 - 0.02 && Math.abs(p.z) < (c.bedD ?? 1.1) / 2 - 0.02) this.addDecal(p, n, col); } });   // splats only stick to the bed plate
     this.light = new THREE.PointLight(0xffffff, 0, 3.2, 1.4);
     this.light.position.set(c.cx, c.cy, 0.35); P.add(this.light);
     this.decals = []; this.frags = []; this.arcs = []; this.run = null;
@@ -548,7 +548,7 @@ H.crush = {
   start(fx, e, it) {
     const s = e.s, c = fx.c;
     s.h = it.size.y; s.bed = c.bedTop; s.top = s.bed + s.h; s.rest = c.platRest;
-    s.maxS = Math.max(1, 0.68 / Math.max(Math.max(it.size.x, it.size.z) / 2, 0.05));
+    s.maxS = Math.max(1, (c.platR ?? 0.72) * 0.95 / Math.max(Math.max(it.size.x, it.size.z) / 2, 0.05));   // spreads to the platen's edge, no further
     s.perm = 1; s.cur = 1; s.vel = 0; s.burst = false; s.shat = false; s.pres = false; s.crunchT = 0; s.kick = 0; s.squirt = 0; s.prevY = s.rest; s.dustAcc = 0;
     s.T1 = e.ta; s.T2 = s.T1 + e.tc; s.T3 = s.T2 + e.th;
     s.minY = s.bed + e.minR * s.h;
@@ -617,7 +617,7 @@ H.crush = {
     c.setPlaten(y);
   },
   end(fx, e, it) {
-    const c = fx.c; c.setPlaten(e.s.rest); c.setGauge(0); c.setBeacon(false); c.sfx.pump(false); c.bounds.max.y = 3.2; if (c.fragBounds) c.fragBounds.max.y = 3.2;
+    const c = fx.c; c.setPlaten(e.s.rest); c.setGauge(0); c.setBeacon(false); c.sfx.pump(false); c.bounds.max.y = c.platRest; if (c.fragBounds) c.fragBounds.max.y = c.platRest;
     it.root.rotation.set(0, 0, 0);
   },
 };

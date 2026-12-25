@@ -170,7 +170,8 @@ if (!MOCK) {
   const { MODELS, PROVIDER } = await import('./llm.js');
   console.log(`provider=${PROVIDER} models: guard=${MODELS.guard} agent=${MODELS.agent}`);
 }
-process.on('SIGINT', async () => { await renderer.stop(); process.exit(0); });
+// Ctrl+C and a plain `kill` both shut down cleanly (closing the preview browser too)
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, async () => { await renderer.stop(); process.exit(0); });
 
 if (process.env.YOUTUBE_VIDEO_ID && process.env.YOUTUBE_API_KEY) {
   const { startYouTubeChat } = await import('./youtube.js');
